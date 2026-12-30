@@ -121,8 +121,8 @@ def stage_install_tree(stage: Path, bindir: str = "/usr/bin") -> None:
     os.chmod(tmpfiles, 0o644)
     docdir = stage / "usr" / "share" / "doc" / "outwatch"
     docdir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / "README.md", docdir / "README.md")
-    shutil.copy2(ROOT / "LICENSE", docdir / "LICENSE")
+    for doc in ("README.md", "REFERENCE.md", "LICENSE"):
+        shutil.copy2(ROOT / doc, docdir / doc)
     normalize_tree(
         stage,
         executables=[
@@ -263,6 +263,7 @@ cp -a . %{{buildroot}}/
 %config(noreplace) /etc/systemd/system/opensnitch.service.d/10-outwatch-safety.conf
 %config(noreplace) /etc/systemd/system/opensnitchd.service.d/10-outwatch-safety.conf
 /usr/share/doc/outwatch/README.md
+/usr/share/doc/outwatch/REFERENCE.md
 /usr/share/doc/outwatch/LICENSE
 
 %post
@@ -341,8 +342,8 @@ def build_portable(dist: Path, build: Path, version: str) -> Path:
     launcher = re.sub(r'VERSION = "[^"]*"', f'VERSION = "{version}"', launcher, count=1)
     write_file(root / "outwatch", launcher, 0o755)
     write_file(root / "outwatchd", launcher, 0o755)
-    shutil.copy2(ROOT / "README.md", root / "README.md")
-    shutil.copy2(ROOT / "LICENSE", root / "LICENSE")
+    for doc in ("README.md", "REFERENCE.md", "LICENSE"):
+        shutil.copy2(ROOT / doc, root / doc)
     download_wheels(root / "wheels", PYTHON_VERSIONS)
     normalize_tree(root, executables=[root / "outwatch", root / "outwatchd"])
     out = dist / f"{PKG_NAME}-{version}-portable-linux-x86_64.tar.gz"
