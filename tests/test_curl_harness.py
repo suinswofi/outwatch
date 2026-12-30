@@ -9,6 +9,7 @@ through an HTTP CONNECT gate that applies the same outwatch decisions.
 from __future__ import annotations
 
 import http.server
+import ipaddress
 import json
 import os
 import queue
@@ -75,13 +76,20 @@ def _relay(a: socket.socket, b: socket.socket, timeout: float = 6.0) -> None:
 
 
 class _LocalGate(threading.Thread):
-    """TCP gate that forwards to a local HTTP server only if outwatch allows."""
+    """TCP gate that forwards to a local HTTP server only if outwatch allows.
+
+    It reads the HTTP request headers first so it can populate ``dst_host``
+    from the Host header (simulating the DNS name OpenSnitch would observe)
+    and it reports a configurable process argv so command-line rules can be
+    tested with real curl invocations.
+    """
 
     def __init__(self, ask_rule, upstream_port: int, process_path: str):
         super().__init__(daemon=True)
         self.ask_rule = ask_rule
         self.upstream_port = upstream_port
         self.process_path = process_path
+        self.process_args = ["curl", f"http://127.0.0.1/"]
         self.stop_event = threading.Event()
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -101,22 +109,51 @@ class _LocalGate(threading.Thread):
                 break
             threading.Thread(target=self._handle, args=(conn, addr), daemon=True).start()
 
+    @staticmethod
+    def _parse_host_header(buf: bytes) -> str:
+        text = buf.decode("latin1", errors="replace")
+        for line in text.split("\r\n"):
+            if line.lower().startswith("host:"):
+                host = line.split(":", 1)[1].strip()
+                if host.startswith("["):
+                    host = host[1:].split("]", 1)[0]
+                elif ":" in host:
+                    host = host.rsplit(":", 1)[0]
+                return host
+        return ""
+
     def _handle(self, conn: socket.socket, addr):
         upstream = None
         try:
             conn.settimeout(3)
+            buf = b""
+            while b"\r\n\r\n" not in buf and len(buf) < 65536:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            if not buf:
+                return
+            host = self._parse_host_header(buf)
+            dst_host = host
+            if host:
+                try:
+                    ipaddress.ip_address(host)
+                    dst_host = ""
+                except ValueError:
+                    pass
             info = {
                 "protocol": "tcp4",
                 "src_ip": "127.0.0.1",
                 "src_port": addr[1],
                 "dst_ip": "127.0.0.1",
-                "dst_host": "",
+                "dst_host": dst_host,
                 "dst_port": self.port,
                 "user_id": os.getuid(),
                 "process_id": os.getpid(),
                 "process_path": self.process_path,
                 "process_cwd": os.getcwd(),
-                "process_args": ["curl", f"http://127.0.0.1:{self.port}/"],
+                "process_args": list(self.process_args),
             }
             rule = self.ask_rule(info)
             self.seen_rules.append(rule.action)
@@ -124,6 +161,7 @@ class _LocalGate(threading.Thread):
                 return
             upstream = socket.create_connection(("127.0.0.1", self.upstream_port), timeout=3)
             upstream.settimeout(3)
+            upstream.sendall(buf)
             _relay(conn, upstream)
         except Exception:
             pass
@@ -352,6 +390,95 @@ class CurlHarnessTests(unittest.TestCase):
                 return rows
             time.sleep(0.1)
         return []
+
+    def _new_gate(self):
+        gate = _LocalGate(self.ask_rule, self.http_port, CURL)
+        gate.start()
+        self.gates.append(gate)
+        return gate
+
+    def _run_curl(self, gate, host="127.0.0.1", path="/", extra=None):
+        extra = list(extra or [])
+        if host == "127.0.0.1":
+            url = f"http://127.0.0.1:{gate.port}{path}"
+        else:
+            url = f"http://{host}:{gate.port}{path}"
+            extra = ["--resolve", f"{host}:{gate.port}:127.0.0.1", *extra]
+        args = ["-sS", "--max-time", "6", "--connect-timeout", "4", *extra, url]
+        gate.process_args = [CURL, *args]
+        result = self._curl(*args)
+        return result, " ".join([CURL, *args]), url
+
+    def _approve_and_verify(self, selector, host="127.0.0.1", path="/", extra=None):
+        gate = self._new_gate()
+        r1, cmdline, url = self._run_curl(gate, host=host, path=path, extra=extra)
+        self.assertNotEqual(r1.returncode, 0, f"first curl should be denied: {r1.stdout!r}")
+        pending = self._wait_queue("pending")
+        self.assertEqual(len(pending), 1, pending)
+        item = pending[0]
+        res = self.cli("queue", "approve", str(item["id"]), "--by", selector, "--json")
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["rule"]["action"], "allow")
+        r2, _, _ = self._run_curl(gate, host=host, path=path, extra=extra)
+        self.assertEqual(r2.returncode, 0, f"curl failed after approval by {selector}: {r2.stderr}")
+        self.assertIn(MARKER, r2.stdout)
+        return gate, item, data, cmdline
+
+    def test_approve_curl_by_executable_path(self):
+        gate, item, data, cmdline = self._approve_and_verify("path")
+        op = data["rule"]["operator"]
+        self.assertEqual(op["type"], "simple")
+        self.assertEqual(op["operand"], "process.path")
+        self.assertEqual(op["data"], CURL)
+
+    def test_approve_curl_by_executable_name(self):
+        gate, item, data, cmdline = self._approve_and_verify("exe_name")
+        op = data["rule"]["operator"]
+        self.assertEqual(op["type"], "regexp")
+        self.assertEqual(op["operand"], "process.path")
+        self.assertEqual(op["data"], "^(|.*/)curl$")
+
+    def test_approve_curl_by_command_line_uri(self):
+        gate, item, data, cmdline = self._approve_and_verify("cmdline", path="/api/v1/items?format=json")
+        op = data["rule"]["operator"]
+        self.assertEqual(op["type"], "simple")
+        self.assertEqual(op["operand"], "process.command")
+        self.assertIn("/api/v1/items?format=json", op["data"])
+        self.assertIn(CURL, op["data"])
+        # A different URI/command line must not match the cmdline-specific rule.
+        r_other, _, _ = self._run_curl(gate, path="/other")
+        self.assertNotEqual(r_other.returncode, 0, "different URI should be denied again")
+        pending = self._wait_queue("pending")
+        self.assertEqual(len(pending), 1, pending)
+        self.assertNotEqual(pending[0]["id"], item["id"])
+
+    def test_approve_curl_by_dns_hostname(self):
+        gate, item, data, cmdline = self._approve_and_verify("host", host="app.example.test")
+        op = data["rule"]["operator"]
+        self.assertEqual(op["type"], "simple")
+        self.assertEqual(op["operand"], "dest.host")
+        self.assertEqual(op["data"], "app.example.test")
+        # Another hostname through the same gate is still denied/queued.
+        r_other, _, _ = self._run_curl(gate, host="other.example.test")
+        self.assertNotEqual(r_other.returncode, 0, "different hostname should be denied")
+        pending = self._wait_queue("pending")
+        self.assertEqual(len(pending), 1, pending)
+        self.assertNotEqual(pending[0]["id"], item["id"])
+
+    def test_approve_curl_by_network(self):
+        gate, item, data, cmdline = self._approve_and_verify("network:24")
+        op = data["rule"]["operator"]
+        self.assertEqual(op["type"], "network")
+        self.assertEqual(op["operand"], "dest.network")
+        self.assertEqual(op["data"], "127.0.0.0/24")
+
+    def test_approve_curl_by_user(self):
+        gate, item, data, cmdline = self._approve_and_verify("user")
+        op = data["rule"]["operator"]
+        self.assertEqual(op["type"], "simple")
+        self.assertEqual(op["operand"], "user.id")
+        self.assertEqual(op["data"], str(os.getuid()))
 
     def test_real_curl_denied_then_approved_then_denied(self):
         gate = _LocalGate(self.ask_rule, self.http_port, CURL)
