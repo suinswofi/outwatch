@@ -459,6 +459,43 @@ class App:
         return {"ok": len(errors) == 0, "imported": imported, "errors": errors}
 
     # ------------------------------------------------------------------ queue
+    def default_selectors(self, conn: Dict[str, Any]) -> List[str]:
+        """Default queue/rule selectors based on OpenSnitch's default target."""
+        try:
+            return R.default_selectors_for_target(
+                conn, self.cfg.get("default_target", C.TARGET_EXECUTABLE)
+            )
+        except Exception:
+            return ["host"]
+
+    def _remove_conflicting_auto_deny(
+        self, nodes: List[str], conn: Dict[str, Any], notify: bool = True
+    ) -> List[str]:
+        """Remove auto-generated default-deny rules that match an approved item.
+
+        With default action=deny, duration=forever and target=executable, the
+        first unknown connection creates an ``outwatch-deny-*`` rule for the
+        executable. Approving a queued connection for a specific destination
+        must lift that blanket deny so the new allow rule takes effect and
+        other destinations are queued for review again.
+        """
+        removed: List[str] = []
+        for addr in nodes:
+            for row in self.db.list_rules(node=addr):
+                name = row["name"] or ""
+                if not name.startswith("outwatch-deny-"):
+                    continue
+                if str(row["enabled"]) != "True":
+                    continue
+                rule = R.rule_from_row(row)
+                if not R.rule_matches(rule, conn):
+                    continue
+                self.db.delete_rule(name, addr)
+                if notify:
+                    self.notify_rule(addr, C.ACTION_DELETE_RULE, ui_pb2.Rule(name=name))
+                removed.append(name)
+        return removed
+
     def _queue_target_nodes(self, row: Any, node: Optional[str], apply_all: bool) -> List[str]:
         if apply_all:
             nodes = [r["addr"] for r in self.db.list_nodes()]
@@ -495,9 +532,17 @@ class App:
                 f"queue item {queue_id} already {row['status']} (rule: {row['rule_name']}); use --force to create another rule"
             )
         conn = R.queue_row_to_connection(row)
-        selectors = R.parse_selectors(selectors or ["host"])
+        if not selectors:
+            selectors = self.default_selectors(conn)
+        else:
+            selectors = R.parse_selectors(selectors)
         action = R.parse_action(action or self.cfg.get("queue_approve_action", C.ACTION_ALLOW))
-        duration = R.parse_duration(duration or self.cfg.get("queue_approve_duration", C.DURATION_ALWAYS))
+        default_duration = (
+            self.cfg.get("queue_approve_duration")
+            or self.cfg.get("default_duration")
+            or C.DURATION_ALWAYS
+        )
+        duration = R.parse_duration(duration or default_duration)
         rule = R.build_rule_from_connection(
             conn,
             selectors,
@@ -516,6 +561,9 @@ class App:
         nodes = self._queue_target_nodes(row, node, apply_all)
         if not nodes:
             raise OutwatchError("no node associated with this queue item; pass --node")
+        removed_auto_rules: List[str] = []
+        if action == C.ACTION_ALLOW:
+            removed_auto_rules = self._remove_conflicting_auto_deny(nodes, conn, notify=notify)
         results = []
         applied_rule_name = rule.name
         for idx, addr in enumerate(nodes):
@@ -540,6 +588,7 @@ class App:
             "rule_name": applied_rule_name,
             "status": status,
             "nodes": nodes,
+            "removed_auto_rules": removed_auto_rules,
         }
 
     def deny_queue(
@@ -558,11 +607,16 @@ class App:
         force: bool = False,
         notify: bool = True,
     ) -> Dict[str, Any]:
+        default_duration = (
+            self.cfg.get("queue_approve_duration")
+            or self.cfg.get("default_duration")
+            or C.DURATION_ALWAYS
+        )
         return self.approve_queue(
             queue_id,
-            selectors=selectors or ["host"],
+            selectors=selectors,
             action=action,
-            duration=duration or self.cfg.get("queue_approve_duration", C.DURATION_ALWAYS),
+            duration=duration or default_duration,
             node=node,
             apply_all=apply_all,
             name=name,
@@ -630,5 +684,21 @@ class App:
     def set_config(self, key: str, value: Any) -> None:
         if key in C.READONLY_CONFIG_KEYS:
             raise OutwatchError(f"setting '{key}' is read-only")
+        try:
+            if key in ("default_action", "queue_approve_action"):
+                value = R.parse_action(str(value))
+                if value not in C.ACTIONS:
+                    raise ValueError(f"invalid action: {value}")
+            elif key in ("default_duration", "queue_approve_duration"):
+                if value in ("", None):
+                    value = ""
+                else:
+                    value = R.parse_duration(str(value))
+                    if value and value not in C.DURATIONS:
+                        raise ValueError(f"invalid duration: {value}")
+            elif key == "default_target":
+                value = C.normalize_target(value)
+        except ValueError as exc:
+            raise OutwatchError(str(exc))
         self.cfg.set(key, value)
         self.control("reload_config", timeout=2.0)

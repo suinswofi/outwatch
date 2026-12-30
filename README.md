@@ -139,6 +139,57 @@ outwatch status
 
 ---
 
+## Default options (OpenSnitch-style)
+
+outwatch exposes the same default prompt options as the OpenSnitch GUI
+preferences, with console-friendly names:
+
+| Option | Default | Values | Meaning |
+|---|---|---|---|
+| `default_action` | `deny` | `deny`, `allow`, `reject` | Action applied to unknown connections when no rule matches |
+| `default_duration` | `always` (forever) | `once`, `30s`, `5m`, `15m`, `30m`, `1h`, `12h`, `until restart`, `always`/`forever` | Duration of the automatic default rule and default for queue review |
+| `default_target` | `executable` | `executable`, `command_line`, `destination_port`, `destination_ip`, `user_id`, `pid` | Field matched by the automatic default rule and the default selector used when reviewing a queued item |
+| `timeout` | `15` | seconds | Kept for OpenSnitch compatibility; outwatch denies immediately and queues instead of waiting for a popup |
+
+These are configurable from the console in three ways:
+
+```bash
+# 1) Dedicated interactive menu
+outwatch config defaults
+# or: outwatch menu -> 10) Preferences -> 1) Default options
+
+# 2) Non-interactive config commands (aliases and 0..5 indexes accepted)
+outwatch config set default_action deny
+outwatch config set default_duration forever      # stored canonically as "always"
+outwatch config set default_target executable     # or 0; "by command line"/1, etc.
+outwatch config get default_target
+
+# 3) Raw JSON editor / full config listing
+outwatch config edit
+outwatch config list
+```
+
+When a connection is intercepted, the automatic rule returned to `opensnitchd`
+uses these defaults: action=`default_action`, duration=`default_duration`, and
+operator built from `default_target` (falling back to the next usable field if
+the process has no executable path, e.g. executable → command line → port → IP).
+The connection is also added to the review queue.
+
+With the default `deny` + `always`/forever + `executable`, the first unknown
+connection from an executable creates an automatic `outwatch-deny-*` rule for
+that executable (saved by the daemon and recorded in outwatch's database) and
+queues the connection. When you later approve a queued item, outwatch removes
+the matching automatic `outwatch-deny-*` rule before applying your allow rule,
+so the approval takes effect immediately and other destinations from that
+executable are queued again for review. If `default_duration` is a temporary
+duration, the usual temporary-rule expiry applies.
+
+`queue approve`/`deny`/`reject` use `default_target` as the default `--by`
+selector (so `outwatch queue approve ID` approves by executable path by
+default), and use `default_duration` unless `queue_approve_duration` is set.
+
+---
+
 ## Queue workflow (default deny + review later)
 
 When `opensnitchd` asks outwatch about an unknown connection:
@@ -156,6 +207,9 @@ outwatch queue list
 
 # Inspect full details (env, checksums, process tree, cwd, source, ...)
 outwatch queue show 12
+
+# Approve using the default target (executable by default)
+outwatch queue approve 12
 
 # Approve by destination hostname only
 outwatch queue approve 12 --by host
@@ -230,7 +284,7 @@ Numbered menus cover:
 7. Netstat / sockets monitor
 8. Process monitor
 9. Alerts
-10. Preferences
+10. Preferences (includes Default options: action / duration / target)
 11. Hooks / downloaders / subscriptions
 12. Database maintenance
 13. Server status / shutdown
@@ -371,6 +425,7 @@ outwatch alerts clear --yes
 outwatch config list
 outwatch config get KEY
 outwatch config set KEY VALUE
+outwatch config defaults      # interactive menu for action/duration/target
 outwatch config edit
 outwatch config reset --yes
 outwatch config path
@@ -414,9 +469,13 @@ Important settings:
 |---|---|---|
 | `ui_socket` | `unix:///tmp/osui.sock` | gRPC UI service address `opensnitchd` connects to |
 | `control_socket` | runtime dir + `control.sock` | local socket used by CLI to talk to the running server |
-| `default_action` | `deny` | action returned for unknown connections while connected |
+| `default_action` | `deny` | action applied to unknown connections while connected |
+| `default_duration` | `always` (forever) | duration of the automatic default rule and default for queue review |
+| `default_target` | `executable` | field matched by the automatic default rule / default queue selector |
+| `timeout` | `15` | compatibility option (no popup wait; outwatch denies immediately) |
 | `queue_enabled` | `true` | enqueue denied connections for review |
-| `queue_approve_duration` | `always` | default duration when approving queue items |
+| `queue_approve_action` | `allow` | action used when approving a queue item |
+| `queue_approve_duration` | `""` | optional override; empty means use `default_duration` |
 | `auto_match_existing_rules` | `true` | re-apply matching DB rules on `AskRule` |
 | `ignore_rules` / `ignore_temporary_rules` | `false` / `1` | OpenSnitch-style temporary rule filtering |
 | `db_purge_oldest` / `db_max_days` / `db_purge_interval` | `true` / `7` / `5` | history cleanup |
@@ -441,8 +500,10 @@ python3 -m unittest -v tests.test_outwatch
 The test suite covers rule matching/selectors/import-export compatibility,
 firewall expressions/profiles/proto round-trips, database queue dedupe,
 gRPC fake-daemon end-to-end flow (Subscribe/Notifications/Ping/PostAlert/AskRule),
-CLI queue approval and notification delivery, task streaming, temporary rule
-expiry, and offline outbox flush after server restart.
+CLI queue approval and notification delivery, OpenSnitch-style default
+action/duration/target options (including automatic default rules and override
+on approval), task streaming, temporary rule expiry, and offline outbox flush
+after server restart.
 
 ---
 

@@ -312,14 +312,23 @@ def unique_rule_name(db: Any, rule_name: str, node: str) -> str:
     return f"{rule_name}-{int(time.time())}"[:128]
 
 
-def auto_rule_name(action: str, duration: str, operator: ui_pb2.Operator, is_list: bool = False) -> str:
+def auto_rule_name(
+    action: str,
+    duration: str,
+    operator: ui_pb2.Operator,
+    is_list: bool = False,
+    prefix: str = "",
+) -> str:
     base = f"{action} {duration} {'list' if is_list else 'simple'}"
     data = ""
     if operator.type == C.RULE_TYPE_LIST:
         data = " ".join(sub.data for sub in operator.list)
     else:
         data = operator.data
-    return slugify(f"{base} {data}")[:128]
+    name = slugify(f"{base} {data}")[:128]
+    if prefix:
+        name = f"{slugify(prefix)}-{name}"[:128]
+    return name
 
 
 # ----------------------------------------------------------- rule matching
@@ -853,6 +862,35 @@ def build_operator_for_selectors(
         if op.type != C.RULE_TYPE_LIST:
             op.sensitive = bool(sensitive)
     return new_operator(C.RULE_TYPE_LIST, C.OPERAND_LIST, "", False, ops)
+
+
+_TARGET_FALLBACK_SELECTORS = {
+    C.TARGET_EXECUTABLE: ["path", "cmdline", "port", "ip"],
+    C.TARGET_COMMAND_LINE: ["cmdline", "path", "port", "ip"],
+    C.TARGET_DESTINATION_PORT: ["port", "ip", "path", "cmdline"],
+    C.TARGET_DESTINATION_IP: ["ip", "port", "path", "cmdline"],
+    C.TARGET_USER_ID: ["user", "path", "port", "ip"],
+    C.TARGET_PID: ["pid", "path", "port", "ip"],
+}
+
+
+def default_selectors_for_target(conn: Dict[str, Any], target: Any) -> List[str]:
+    """Pick the first usable selector for an OpenSnitch default-target option.
+
+    Mirrors the GUI fallback behaviour when a process has no command line or
+    the connection lacks some fields: executable -> command line -> port -> IP.
+    """
+    canonical = C.normalize_target(target)
+    candidates = _TARGET_FALLBACK_SELECTORS.get(canonical, ["path", "port", "ip"])
+    for selector in candidates:
+        try:
+            _make_operator_for_selector(conn, selector)
+            return [selector]
+        except ValueError:
+            continue
+    raise ValueError(
+        f"connection has no usable field for default target '{canonical}'"
+    )
 
 
 def parse_selectors(value: str) -> List[str]:

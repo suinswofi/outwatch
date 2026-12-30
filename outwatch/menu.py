@@ -112,8 +112,11 @@ def _queue_approve_wizard(app: App, row: Any, action: str) -> Optional[Dict[str,
     print("Available selectors (use names or numbers, comma separated):")
     for idx, name in enumerate(selectors_list, 1):
         print(f"  {idx:2d}) {name:<12} - {R.SELECTOR_HELP.get(name, '')}")
-    default_sel = "host"
-    raw = ask("Selectors (e.g. host,path or 1,7)", default_sel)
+    try:
+        default_sel = C.target_selector(app.cfg.get("default_target", C.TARGET_EXECUTABLE))
+    except Exception:
+        default_sel = "host"
+    raw = ask(f"Selectors (e.g. host,path or 1,7; default target: {app.cfg.get('default_target')})", default_sel)
     selectors = []
     for token in R.parse_selectors(raw):
         token = token.strip()
@@ -133,10 +136,15 @@ def _queue_approve_wizard(app: App, row: Any, action: str) -> Optional[Dict[str,
         action = ask_choice("Action", ["allow", "deny", "reject"], default="allow")
     else:
         action = ask_choice("Action", ["deny", "reject"], default=action)
+    default_duration = (
+        app.cfg.get("queue_approve_duration")
+        or app.cfg.get("default_duration")
+        or C.DURATION_ALWAYS
+    )
     duration = ask_choice(
         "Duration",
         [C.DURATION_ALWAYS, C.DURATION_UNTIL_RESTART, C.DURATION_30M, C.DURATION_1H, C.DURATION_12H, C.DURATION_5M, C.DURATION_15M, C.DURATION_30S, C.DURATION_ONCE],
-        default=str(app.cfg.get("queue_approve_duration", C.DURATION_ALWAYS)),
+        default=str(default_duration),
     )
     apply_all = ask_bool("Apply rule to all known nodes?", False)
     name = ask("Rule name (blank = auto)", "")
@@ -164,6 +172,8 @@ def _queue_approve_wizard(app: App, row: Any, action: str) -> Optional[Dict[str,
         return None
     D.success(f"queue item #{row['id']} {res['status']}: rule '{res['rule_name']}'")
     print("  " + R.rule_summary(res["rule"]))
+    for removed in res.get("removed_auto_rules", []):
+        print(f"  removed automatic default rule: {removed}")
     for addr, r in res.get("results", []):
         if r.get("queued"):
             D.warn(f"{addr}: queued for delivery ({r.get('message','')})")
@@ -291,7 +301,11 @@ def _ask_condition() -> ui_pb2.Operator:
 def rule_add_wizard(app: App, node: Optional[str] = None) -> int:
     print(D.colorize("Add rule", "bold"))
     action = ask_choice("Action", ["allow", "deny", "reject"], default="allow")
-    duration = ask_choice("Duration", list(C.DURATIONS), default=C.DURATION_ALWAYS)
+    duration = ask_choice(
+        "Duration",
+        list(C.DURATIONS),
+        default=str(app.cfg.get("default_duration", C.DURATION_ALWAYS)),
+    )
     description = ask("Description", "")
     conditions = [_ask_condition()]
     while ask_bool("Add another condition (AND)?", False):
@@ -764,9 +778,14 @@ def run_events_menu(app: App) -> None:
             else:
                 conn = dict(row)
                 print("Available selectors: " + ", ".join(R.SELECTOR_HELP.keys()))
-                selectors = R.parse_selectors(ask("Selectors", "host"))
+                default_sel = app.default_selectors(conn)[0]
+                selectors = R.parse_selectors(ask(f"Selectors (default target: {app.cfg.get('default_target')})", default_sel))
                 act = ask_choice("Action", ["allow", "deny", "reject"], default="allow")
-                duration = ask_choice("Duration", list(C.DURATIONS), default=C.DURATION_ALWAYS)
+                duration = ask_choice(
+                    "Duration",
+                    list(C.DURATIONS),
+                    default=str(app.cfg.get("default_duration", C.DURATION_ALWAYS)),
+                )
                 try:
                     rule = R.build_rule_from_connection(conn, selectors, action=act, duration=duration)
                     res = app.save_and_apply_rule(rule, node=row["node"])
@@ -1238,16 +1257,19 @@ def run_alerts_menu(app: App) -> None:
 # ------------------------------------------------------------ preferences menu
 PREF_GROUPS = {
     "1": (
-        "Prompt / queue defaults",
+        "Default options (OpenSnitch-style)",
+        ["default_action", "default_duration", "default_target", "timeout"],
+    ),
+    "2": (
+        "Queue / prompt defaults",
         [
-            "default_action", "default_duration", "default_target", "timeout",
             "queue_enabled", "queue_approve_action", "queue_approve_duration",
             "auto_approve", "auto_match_existing_rules", "queue_notify_command",
         ],
     ),
-    "2": ("Rule duration filter", ["ignore_rules", "ignore_temporary_rules"]),
-    "3": ("Database", ["db_purge_oldest", "db_max_days", "db_purge_interval", "db_jrnl_wal"]),
-    "4": (
+    "3": ("Rule duration filter", ["ignore_rules", "ignore_temporary_rules"]),
+    "4": ("Database", ["db_purge_oldest", "db_max_days", "db_purge_interval", "db_jrnl_wal"]),
+    "5": (
         "Server / gRPC (restart serve after changes)",
         [
             "ui_socket", "server_max_message_length", "server_max_workers",
@@ -1255,16 +1277,116 @@ PREF_GROUPS = {
             "log_level", "log_file", "auth_type", "auth_ca_cert", "auth_cert", "auth_certkey",
         ],
     ),
-    "5": (
+    "6": (
         "Notifications / hooks",
         ["notifications_enabled", "notify_command", "notifications_missed_popup_tmpl"],
     ),
-    "6": (
+    "7": (
         "Interception persistence",
         ["persist_interception_state", "interception_enabled"],
     ),
-    "7": ("Display", ["color", "table_width", "stats_refresh_interval"]),
+    "8": ("Display", ["color", "table_width", "stats_refresh_interval"]),
 }
+
+DURATION_MENU_CHOICES = [
+    C.DURATION_ONCE,
+    C.DURATION_30S,
+    C.DURATION_5M,
+    C.DURATION_15M,
+    C.DURATION_30M,
+    C.DURATION_1H,
+    C.DURATION_12H,
+    C.DURATION_UNTIL_RESTART,
+    C.DURATION_ALWAYS,
+]
+
+
+def _ask_duration_value(prompt: str, current: str, allow_empty: bool = False) -> str:
+    choices = list(DURATION_MENU_CHOICES)
+    labels = [c + (" (forever)" if c == C.DURATION_ALWAYS else "") for c in choices]
+    if allow_empty:
+        labels.insert(0, "(use default_duration)")
+        raw = ask_choice(prompt, labels, default="(use default_duration)" if not current else (current + (" (forever)" if current == C.DURATION_ALWAYS else "")))
+        if raw == "(use default_duration)":
+            return ""
+        return raw.replace(" (forever)", "")
+    raw = ask_choice(
+        prompt,
+        labels,
+        default=current + (" (forever)" if current == C.DURATION_ALWAYS else ""),
+    )
+    return raw.replace(" (forever)", "")
+
+
+def run_default_options_menu(app: App) -> None:
+    """Dedicated menu for OpenSnitch-style default action/duration/target."""
+    while True:
+        D.print_header("Default options (OpenSnitch-style)")
+        action = app.cfg.get("default_action", C.ACTION_DENY)
+        duration = app.cfg.get("default_duration", C.DURATION_ALWAYS)
+        target = app.cfg.get("default_target", C.TARGET_EXECUTABLE)
+        try:
+            target = C.normalize_target(target)
+        except Exception:
+            pass
+        q_action = app.cfg.get("queue_approve_action", C.ACTION_ALLOW)
+        q_duration = app.cfg.get("queue_approve_duration", "") or "(uses default_duration)"
+        timeout = app.cfg.get("timeout", C.DEFAULT_TIMEOUT)
+        print(f"  1) Default action          = {action}   (applied to unknown connections; default: deny)")
+        print(f"  2) Default duration        = {duration}" + (" (forever)" if duration == C.DURATION_ALWAYS else "") + "   (default: always/forever)")
+        label = C.TARGET_LABELS.get(target, "")
+        print(f"  3) Default target          = {target} ({label}; selector: {C.target_selector(target)})   (default: executable)")
+        print(f"  4) Prompt timeout          = {timeout}s   (compatibility option; outwatch denies immediately and queues)")
+        print(f"  5) Queue approve action    = {q_action}   (action used when approving a queue item)")
+        print(f"  6) Queue approve duration  = {q_duration}   (blank/empty uses default_duration)")
+        print("  7) Queue unknown connections = " + ("enabled" if app.cfg.get("queue_enabled", True) else "disabled"))
+        print("  0) Back")
+        cmd = ask("defaults>", "0")
+        if cmd in ("0", "b", "back", "q", ""):
+            return
+        try:
+            if cmd == "1":
+                value = ask_choice("Default action for unknown connections", ["deny", "allow", "reject"], default=str(action))
+                app.set_config("default_action", value)
+                D.success(f"default_action = {value}")
+            elif cmd == "2":
+                value = _ask_duration_value("Default duration", str(duration))
+                app.set_config("default_duration", value)
+                D.success(f"default_duration = {value}")
+            elif cmd == "3":
+                choices = [f"{t} ({C.TARGET_LABELS.get(t, '')})" for t in C.DEFAULT_TARGETS]
+                current_choice = f"{target} ({C.TARGET_LABELS.get(target, '')})"
+                raw = ask_choice("Default target", choices, default=current_choice)
+                value = raw.split(" ", 1)[0]
+                app.set_config("default_target", value)
+                D.success(f"default_target = {value} (selector: {C.target_selector(value)})")
+            elif cmd == "4":
+                raw = ask("Prompt timeout seconds", str(timeout))
+                value = int(raw)
+                app.set_config("timeout", value)
+                D.success(f"timeout = {value}")
+            elif cmd == "5":
+                value = ask_choice("Queue approve action", ["allow", "deny", "reject"], default=str(q_action))
+                app.set_config("queue_approve_action", value)
+                D.success(f"queue_approve_action = {value}")
+            elif cmd == "6":
+                value = _ask_duration_value(
+                    "Queue approve duration",
+                    "" if app.cfg.get("queue_approve_duration", "") == "" else str(app.cfg.get("queue_approve_duration")),
+                    allow_empty=True,
+                )
+                app.set_config("queue_approve_duration", value)
+                D.success(f"queue_approve_duration = {value or '(uses default_duration)'}")
+            elif cmd == "7":
+                value = ask_bool("Queue unknown connections?", bool(app.cfg.get("queue_enabled", True)))
+                app.set_config("queue_enabled", value)
+                D.success(f"queue_enabled = {value}")
+            else:
+                print("unknown choice")
+                continue
+        except Exception as exc:
+            D.error(str(exc))
+        pause()
 
 
 def _pref_edit_group(app: App, group_key: str) -> None:
@@ -1273,6 +1395,8 @@ def _pref_edit_group(app: App, group_key: str) -> None:
         D.print_header(title)
         for idx, key in enumerate(keys, 1):
             val = app.cfg.get(key)
+            if key == "queue_approve_duration" and not val:
+                val = "(uses default_duration)"
             print(f"  {idx:2d}) {key} = {json.dumps(val) if isinstance(val, (dict, list)) else val}")
         print("  0) back")
         choice = ask("key number or name to change", "0")
@@ -1287,14 +1411,36 @@ def _pref_edit_group(app: App, group_key: str) -> None:
             print("unknown key")
             continue
         current = app.cfg.get(key)
-        if isinstance(current, bool):
-            value = ask_bool(f"New value for {key}", current)
-        else:
-            raw = ask(f"New value for {key} (current: {current})", "")
-            if raw == "":
-                continue
-            value = C.parse_value(raw)
         try:
+            if key in ("default_action", "queue_approve_action"):
+                value = ask_choice(f"New value for {key}", ["deny", "allow", "reject"], default=str(current))
+            elif key == "default_duration":
+                value = _ask_duration_value(f"New value for {key}", str(current))
+            elif key == "queue_approve_duration":
+                value = _ask_duration_value(
+                    f"New value for {key}",
+                    "" if not current else str(current),
+                    allow_empty=True,
+                )
+            elif key == "default_target":
+                choices = [f"{t} ({C.TARGET_LABELS.get(t, '')})" for t in C.DEFAULT_TARGETS]
+                try:
+                    cur_t = C.normalize_target(current)
+                except Exception:
+                    cur_t = C.TARGET_EXECUTABLE
+                raw = ask_choice(
+                    f"New value for {key}",
+                    choices,
+                    default=f"{cur_t} ({C.TARGET_LABELS.get(cur_t, '')})",
+                )
+                value = raw.split(" ", 1)[0]
+            elif isinstance(current, bool):
+                value = ask_bool(f"New value for {key}", current)
+            else:
+                raw = ask(f"New value for {key} (current: {current})", "")
+                if raw == "":
+                    continue
+                value = C.parse_value(raw)
             app.set_config(key, value)
             D.success(f"{key} = {value}")
         except Exception as exc:
@@ -1305,23 +1451,26 @@ def _pref_edit_group(app: App, group_key: str) -> None:
 def run_preferences_menu(app: App) -> None:
     while True:
         D.print_header("Preferences")
-        print("  1) Prompt / queue defaults")
-        print("  2) Rule duration filter")
-        print("  3) Database settings")
-        print("  4) Server / gRPC settings")
-        print("  5) Notifications / hooks")
-        print("  6) Interception persistence")
-        print("  7) Display")
-        print("  8) Edit all settings as JSON ($EDITOR)")
-        print("  9) Database maintenance")
-        print(" 10) Reset all settings to defaults")
+        print("  1) Default options (action / duration / target)")
+        print("  2) Queue / prompt defaults")
+        print("  3) Rule duration filter")
+        print("  4) Database settings")
+        print("  5) Server / gRPC settings")
+        print("  6) Notifications / hooks")
+        print("  7) Interception persistence")
+        print("  8) Display")
+        print("  9) Edit all settings as JSON ($EDITOR)")
+        print(" 10) Database maintenance")
+        print(" 11) Reset all settings to defaults")
         print("  0) Back")
         cmd = ask("prefs>", "0")
         if cmd in ("0", "b", "back", "q"):
             return
-        if cmd in PREF_GROUPS:
+        if cmd == "1":
+            run_default_options_menu(app)
+        elif cmd in PREF_GROUPS:
             _pref_edit_group(app, cmd)
-        elif cmd == "8":
+        elif cmd == "9":
             from .cli import _editor_edit, _parse_json_arg
 
             text = _editor_edit(json.dumps(app.cfg.as_dict(), indent=2))
@@ -1337,9 +1486,9 @@ def run_preferences_menu(app: App) -> None:
             except Exception as exc:
                 D.error(str(exc))
             pause()
-        elif cmd == "9":
-            run_db_menu(app)
         elif cmd == "10":
+            run_db_menu(app)
+        elif cmd == "11":
             if ask_bool("Reset all settings to defaults?", False):
                 app.cfg.reset()
                 app.control("reload_config", timeout=2.0)

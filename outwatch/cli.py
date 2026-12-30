@@ -414,7 +414,8 @@ def cmd_queue(args: argparse.Namespace) -> int:
         action = {"approve": C.ACTION_ALLOW, "deny": C.ACTION_DENY, "reject": C.ACTION_REJECT}[sub]
         if getattr(args, "action", None):
             action = R.parse_action(args.action)
-        selectors = R.parse_selectors(getattr(args, "by", None) or "host")
+        raw_by = getattr(args, "by", None)
+        selectors = R.parse_selectors(raw_by) if raw_by else None
         try:
             if action == C.ACTION_ALLOW:
                 res = app.approve_queue(
@@ -459,11 +460,14 @@ def cmd_queue(args: argparse.Namespace) -> int:
                 "status": res["status"],
                 "rule": R.rule_to_dict(res["rule"]),
                 "results": res["results"],
+                "removed_auto_rules": res.get("removed_auto_rules", []),
             },
         ):
             return 0
         D.success(f"queue item #{args.id} {res['status']}: rule '{res['rule_name']}'")
         print("  " + R.rule_summary(res["rule"]))
+        for removed in res.get("removed_auto_rules", []):
+            print(f"  removed automatic default rule: {removed}")
         _report_notification(res, "Rule applied")
         return 0 if res.get("ok") else 1
     if sub == "dismiss":
@@ -541,7 +545,7 @@ def cmd_rules(args: argparse.Namespace) -> int:
         try:
             operator = _build_operator_from_args(args)
             action = R.parse_action(getattr(args, "action", None) or C.ACTION_ALLOW)
-            duration = R.parse_duration(getattr(args, "duration", None) or C.DURATION_ALWAYS)
+            duration = R.parse_duration(getattr(args, "duration", None) or app.cfg.get("default_duration") or C.DURATION_ALWAYS)
             name = getattr(args, "name", None) or R.auto_rule_name(action, duration, operator)
             res = app.add_rule_manual(
                 name=name,
@@ -926,13 +930,13 @@ def cmd_events(args: argparse.Namespace) -> int:
         # normalize names for selector builder
         conn["uid"] = row["uid"]
         conn["pid"] = row["pid"]
-        selectors = R.parse_selectors(args.by or "host")
+        selectors = R.parse_selectors(args.by) if args.by else app.default_selectors(conn)
         try:
             rule = R.build_rule_from_connection(
                 conn,
                 selectors,
                 action=args.action or C.ACTION_ALLOW,
-                duration=args.duration or C.DURATION_ALWAYS,
+                duration=R.parse_duration(args.duration or app.cfg.get("default_duration") or C.DURATION_ALWAYS),
                 name=args.name,
                 description=args.description or "",
             )
@@ -1486,6 +1490,11 @@ def cmd_config(args: argparse.Namespace) -> int:
             return 0
         print(json.dumps(data, indent=2, sort_keys=True))
         return 0
+    if sub == "defaults":
+        from .menu import run_default_options_menu
+
+        run_default_options_menu(app)
+        return 0
     if sub == "path":
         data = {
             "config_file": app.cfg.config_file,
@@ -1780,7 +1789,7 @@ def build_parser() -> argparse.ArgumentParser:
         qa = qsub.add_parser(name, help=f"{name} a queued connection and create a rule")
         qa.add_argument("id", type=int)
         qa.add_argument("--action", choices=["allow", "deny", "reject"], help="action (default depends on subcommand)")
-        qa.add_argument("--by", default="host", help="comma separated selectors: " + ", ".join(R.SELECTOR_HELP.keys()))
+        qa.add_argument("--by", default=None, help="comma separated selectors (default: default_target setting, i.e. executable -> path): " + ", ".join(R.SELECTOR_HELP.keys()))
         qa.add_argument("--duration", help="always, until restart, once, 30s, 5m, 15m, 30m, 1h, 12h")
         qa.add_argument("--node", help="node address (defaults to the queue item's node)")
         qa.add_argument("--apply-all", action="store_true")
@@ -1826,7 +1835,7 @@ def build_parser() -> argparse.ArgumentParser:
     ra.add_argument("--name")
     ra.add_argument("--description", default="")
     ra.add_argument("--action", default="allow", choices=["allow", "deny", "reject"])
-    ra.add_argument("--duration", default="always")
+    ra.add_argument("--duration", default=None)
     ra.add_argument("--condition", "--and", dest="condition", action="append", help="type:operand=value (repeatable; multiple become a list/AND rule)")
     ra.add_argument("--operand", help="operand alias, e.g. dest.host or path")
     ra.add_argument("--data", help="operand data")
@@ -1936,9 +1945,9 @@ def build_parser() -> argparse.ArgumentParser:
     ec.set_defaults(func=cmd_events)
     en = esub.add_parser("new-rule", help="create a rule from a stored event")
     en.add_argument("id", type=int)
-    en.add_argument("--by", default="host")
+    en.add_argument("--by", default=None)
     en.add_argument("--action", default="allow", choices=["allow", "deny", "reject"])
-    en.add_argument("--duration", default="always")
+    en.add_argument("--duration", default=None)
     en.add_argument("--node")
     en.add_argument("--apply-all", action="store_true")
     en.add_argument("--name")
@@ -2090,6 +2099,8 @@ def build_parser() -> argparse.ArgumentParser:
     cfsub = cf.add_subparsers(dest="config_cmd")
     cfl = cfsub.add_parser("list")
     cfl.set_defaults(func=cmd_config)
+    cfdef = cfsub.add_parser("defaults", help="interactive menu for default action/duration/target")
+    cfdef.set_defaults(func=cmd_config)
     cfgp = cfsub.add_parser("path")
     cfgp.set_defaults(func=cmd_config)
     cfget = cfsub.add_parser("get")

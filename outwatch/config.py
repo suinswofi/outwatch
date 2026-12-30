@@ -167,6 +167,105 @@ OPERAND_ALIASES = {
     "protocol": OPERAND_PROTOCOL,
 }
 
+# OpenSnitch UI "default target" options (what field a default/quick rule matches)
+TARGET_EXECUTABLE = "executable"
+TARGET_COMMAND_LINE = "command_line"
+TARGET_DESTINATION_PORT = "destination_port"
+TARGET_DESTINATION_IP = "destination_ip"
+TARGET_USER_ID = "user_id"
+TARGET_PID = "pid"
+DEFAULT_TARGETS = [
+    TARGET_EXECUTABLE,
+    TARGET_COMMAND_LINE,
+    TARGET_DESTINATION_PORT,
+    TARGET_DESTINATION_IP,
+    TARGET_USER_ID,
+    TARGET_PID,
+]
+TARGET_LABELS = {
+    TARGET_EXECUTABLE: "by executable",
+    TARGET_COMMAND_LINE: "by command line",
+    TARGET_DESTINATION_PORT: "by destination port",
+    TARGET_DESTINATION_IP: "by destination ip",
+    TARGET_USER_ID: "by user id",
+    TARGET_PID: "by PID",
+}
+TARGET_SELECTORS = {
+    TARGET_EXECUTABLE: "path",
+    TARGET_COMMAND_LINE: "cmdline",
+    TARGET_DESTINATION_PORT: "port",
+    TARGET_DESTINATION_IP: "ip",
+    TARGET_USER_ID: "user",
+    TARGET_PID: "pid",
+}
+TARGET_ALIASES = {
+    "0": TARGET_EXECUTABLE,
+    "executable": TARGET_EXECUTABLE,
+    "exe": TARGET_EXECUTABLE,
+    "path": TARGET_EXECUTABLE,
+    "process.path": TARGET_EXECUTABLE,
+    "process_path": TARGET_EXECUTABLE,
+    "by executable": TARGET_EXECUTABLE,
+    "1": TARGET_COMMAND_LINE,
+    "command_line": TARGET_COMMAND_LINE,
+    "commandline": TARGET_COMMAND_LINE,
+    "command line": TARGET_COMMAND_LINE,
+    "cmdline": TARGET_COMMAND_LINE,
+    "command": TARGET_COMMAND_LINE,
+    "process.command": TARGET_COMMAND_LINE,
+    "by command line": TARGET_COMMAND_LINE,
+    "2": TARGET_DESTINATION_PORT,
+    "destination_port": TARGET_DESTINATION_PORT,
+    "dest_port": TARGET_DESTINATION_PORT,
+    "port": TARGET_DESTINATION_PORT,
+    "dest.port": TARGET_DESTINATION_PORT,
+    "by destination port": TARGET_DESTINATION_PORT,
+    "3": TARGET_DESTINATION_IP,
+    "destination_ip": TARGET_DESTINATION_IP,
+    "dest_ip": TARGET_DESTINATION_IP,
+    "ip": TARGET_DESTINATION_IP,
+    "dest.ip": TARGET_DESTINATION_IP,
+    "by destination ip": TARGET_DESTINATION_IP,
+    "4": TARGET_USER_ID,
+    "user_id": TARGET_USER_ID,
+    "user": TARGET_USER_ID,
+    "uid": TARGET_USER_ID,
+    "user.id": TARGET_USER_ID,
+    "by user id": TARGET_USER_ID,
+    "5": TARGET_PID,
+    "pid": TARGET_PID,
+    "process_id": TARGET_PID,
+    "process.id": TARGET_PID,
+    "by pid": TARGET_PID,
+}
+
+
+def normalize_target(value: Any) -> str:
+    """Return the canonical default-target name for a config/CLI value."""
+    if value is None:
+        return TARGET_EXECUTABLE
+    if isinstance(value, bool):
+        value = int(value)
+    if isinstance(value, int):
+        if 0 <= value < len(DEFAULT_TARGETS):
+            return DEFAULT_TARGETS[value]
+        raise ValueError(f"invalid default target index: {value}")
+    key = str(value).strip().lower()
+    if key in TARGET_ALIASES:
+        return TARGET_ALIASES[key]
+    if key.isdigit() and 0 <= int(key) < len(DEFAULT_TARGETS):
+        return DEFAULT_TARGETS[int(key)]
+    raise ValueError(
+        "invalid default target '%s'; expected one of: %s"
+        % (value, ", ".join(DEFAULT_TARGETS))
+    )
+
+
+def target_selector(value: Any) -> str:
+    """Return the queue/rule selector used for a default-target setting."""
+    return TARGET_SELECTORS[normalize_target(value)]
+
+
 # OpenSnitch UI defaults
 DEFAULT_TIMEOUT = 15
 DEFAULT_POPUP_TEMPLATE = "%rule.action% action applied %node.addr%\nCommand line: %conn.process_args%"
@@ -253,11 +352,12 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # added to the review queue.  Approving an item creates a normal OpenSnitch
     # rule and pushes it to the daemon(s).
     "default_action": ACTION_DENY,
-    "default_duration": DURATION_UNTIL_RESTART,
-    "default_target": 0,
+    "default_duration": DURATION_ALWAYS,
+    "default_target": TARGET_EXECUTABLE,
     "timeout": DEFAULT_TIMEOUT,
     "queue_enabled": True,
-    "queue_approve_duration": DURATION_ALWAYS,
+    # Empty means "use default_duration" (kept as a separate override option).
+    "queue_approve_duration": "",
     "queue_approve_action": ACTION_ALLOW,
     "auto_approve": False,
     "auto_match_existing_rules": True,

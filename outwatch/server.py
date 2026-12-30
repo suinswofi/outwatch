@@ -562,20 +562,53 @@ class UIService(ui_pb2_grpc.UIServicer):
             action = C.ACTION_ALLOW
         if action not in C.ACTIONS:
             action = C.ACTION_DENY
+        duration = R.parse_duration(
+            self.cfg.get("default_duration", C.DURATION_ALWAYS) or C.DURATION_ALWAYS
+        )
+        if duration not in C.DURATIONS:
+            duration = C.DURATION_ALWAYS
+        target = self.cfg.get("default_target", C.TARGET_EXECUTABLE)
 
-        desc = "Outwatch default deny (queued)" if queue_id else "Outwatch default deny"
+        # Build the automatic default rule from the configured default target
+        # (executable by default), with the configured default action/duration.
+        operator = None
+        try:
+            selectors = R.default_selectors_for_target(conn, target)
+            operator = R.build_operator_for_selectors(conn, selectors)
+        except Exception:
+            operator = None
+        if operator is None:
+            operator = R.new_operator(C.RULE_TYPE_SIMPLE, C.OPERAND_TRUE, "")
+        # Never persist a catch-all rule (operator=true) with a long duration:
+        # that would block/allow every connection globally.
+        if operator.operand == C.OPERAND_TRUE and duration != C.DURATION_ONCE:
+            duration = C.DURATION_ONCE
+
+        action_label = "allow" if action == C.ACTION_ALLOW else action
+        name = R.auto_rule_name(
+            action, duration, operator,
+            is_list=(operator.type == C.RULE_TYPE_LIST),
+            prefix="outwatch",
+        )
+        name = R.unique_rule_name(self.db, name, addr)
+        desc = f"Outwatch default {action_label}"
         if queue_id:
-            desc = f"Outwatch default deny (queue #{queue_id})"
+            desc += f" (queue #{queue_id})"
         rule = R.new_rule(
-            name="outwatch-default-deny" if action != C.ACTION_ALLOW else "outwatch-auto-allow",
+            name=name,
             action=action,
-            duration=C.DURATION_ONCE,
-            operator=R.new_operator(C.RULE_TYPE_SIMPLE, C.OPERAND_TRUE, ""),
+            duration=duration,
+            operator=operator,
             description=desc,
             enabled=True,
             precedence=False,
             nolog=False,
         )
+        if duration != C.DURATION_ONCE and duration not in self.cfg.duration_filter():
+            self.db.add_rule_row(R.rule_to_row(rule, addr), replace=True)
+            self._schedule_rule_timer(addr, rule)
+        if action == C.ACTION_ALLOW and queue_id and self.cfg.get("auto_approve", False):
+            self.db.set_queue_status(queue_id, "approved", action=action, rule_name=rule.name)
         if is_new:
             host = conn.get("dst_host") or conn.get("dst_ip")
             log.info(

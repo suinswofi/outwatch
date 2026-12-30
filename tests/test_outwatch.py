@@ -186,6 +186,34 @@ class RuleTests(unittest.TestCase):
             self.assertTrue(R.rule_matches(ips, make_conn(dst_ip="5.6.7.8")))
             self.assertFalse(R.rule_matches(ips, make_conn(dst_ip="9.9.9.9")))
 
+    def test_default_options(self):
+        cfg = C.Config(config_file=os.path.join(tempfile.gettempdir(), "outwatch-nonexistent-test.json"))
+        self.assertEqual(cfg.get("default_action"), C.ACTION_DENY)
+        self.assertEqual(cfg.get("default_duration"), C.DURATION_ALWAYS)
+        self.assertEqual(cfg.get("default_target"), C.TARGET_EXECUTABLE)
+        self.assertEqual(C.normalize_target(0), C.TARGET_EXECUTABLE)
+        self.assertEqual(C.normalize_target("by command line"), C.TARGET_COMMAND_LINE)
+        self.assertEqual(C.normalize_target(2), C.TARGET_DESTINATION_PORT)
+        self.assertEqual(C.normalize_target(5), C.TARGET_PID)
+        self.assertEqual(C.target_selector("executable"), "path")
+        self.assertEqual(C.target_selector("command_line"), "cmdline")
+        self.assertEqual(C.target_selector("destination_port"), "port")
+        self.assertEqual(C.target_selector("destination_ip"), "ip")
+        self.assertEqual(C.target_selector("user_id"), "user")
+        self.assertEqual(C.target_selector("pid"), "pid")
+        conn = make_conn()
+        self.assertEqual(R.default_selectors_for_target(conn, "executable"), ["path"])
+        self.assertEqual(R.default_selectors_for_target(conn, "command_line"), ["cmdline"])
+        self.assertEqual(R.default_selectors_for_target(conn, "destination_port"), ["port"])
+        self.assertEqual(R.default_selectors_for_target(conn, "destination_ip"), ["ip"])
+        self.assertEqual(R.default_selectors_for_target(conn, "user_id"), ["user"])
+        self.assertEqual(R.default_selectors_for_target(conn, "pid"), ["pid"])
+        # fallback when executable path is missing
+        self.assertEqual(
+            R.default_selectors_for_target(make_conn(process_path=""), "executable"),
+            ["cmdline"],
+        )
+
     def test_validation(self):
         bad = R.new_rule("", "nope", "bad", R.new_operator("regexp", "dest.host", "["))
         errors = R.validate_rule(bad)
@@ -390,15 +418,23 @@ class E2ETests(unittest.TestCase):
         )
         rule = self.stub.AskRule(conn)
         self.assertEqual(rule.action, "deny")
-        self.assertEqual(rule.duration, "once")
-        self.assertEqual(rule.operator.operand, "true")
+        self.assertEqual(rule.duration, "always")
+        self.assertEqual(rule.operator.operand, "process.path")
+        self.assertEqual(rule.operator.data, "/usr/bin/curl")
+        self.assertTrue(rule.name.startswith("outwatch-deny-"))
         pending = self.db.list_queue("pending")
         self.assertEqual(len(pending), 1)
         qid = pending[0]["id"]
-        # repeat is deduped
-        self.stub.AskRule(conn)
+        # automatic default deny rule was persisted to the DB
+        auto_rule = self.db.get_rule_row(rule.name, "unix:/local")
+        self.assertIsNotNone(auto_rule)
+        self.assertEqual(auto_rule["action"], "deny")
+        self.assertEqual(auto_rule["duration"], "always")
+        # repeat AskRule is answered by the existing auto rule and stays deduped
+        rule_repeat = self.stub.AskRule(conn)
+        self.assertEqual(rule_repeat.action, "deny")
+        self.assertEqual(rule_repeat.duration, "once")
         self.assertEqual(len(self.db.list_queue("pending")), 1)
-        self.assertEqual(self.db.list_queue("pending")[0]["hits"], 2)
 
         # Ping stores events and aggregated stats
         stats = ui_pb2.Statistics(
@@ -437,12 +473,22 @@ class E2ETests(unittest.TestCase):
         self.assertEqual(data["rule"]["duration"], "always")
         self.assertEqual(len(self.db.list_rules()), 1)
         self.assertEqual(self.db.list_queue("all")[0]["status"], "approved")
-        msg = self.notif_q.get(timeout=5)
-        self.assertEqual(msg.type, ui_pb2.CHANGE_RULE)
-        self.assertEqual(len(msg.rules), 1)
-        self.assertEqual(msg.rules[0].name, data["rule_name"])
-        self.assertEqual(msg.rules[0].operator.type, "list")
-        self.assertEqual(len(msg.rules[0].operator.list), 2)
+        got = []
+        deadline = time.time() + 5
+        change_msg = None
+        while time.time() < deadline:
+            msg = self.notif_q.get(timeout=5)
+            got.append(msg)
+            if msg.type == ui_pb2.CHANGE_RULE:
+                change_msg = msg
+                break
+        self.assertIsNotNone(change_msg)
+        self.assertTrue(any(m.type == ui_pb2.DELETE_RULE for m in got))
+        self.assertEqual(len(change_msg.rules), 1)
+        self.assertEqual(change_msg.rules[0].name, data["rule_name"])
+        self.assertEqual(change_msg.rules[0].operator.type, "list")
+        self.assertEqual(len(change_msg.rules[0].operator.list), 2)
+        self.assertEqual(data["removed_auto_rules"], [rule.name])
         # wait for daemon reply to be processed
         time.sleep(0.2)
         # AskRule now auto-matches the approved rule and returns allow
@@ -478,6 +524,57 @@ class E2ETests(unittest.TestCase):
         self.assertEqual(self.cli("status", "--json").returncode, 0)
         self.assertEqual(self.cli("queue", "show", str(qid), "--json").returncode, 0)
         self.assertEqual(self.cli("stats", "summary", "--json").returncode, 0)
+
+    def test_default_options_applied_and_configurable(self):
+        # Change defaults at runtime through App.set_config (same path as CLI/menu)
+        app = App(self.cfg, self.db)
+        app.set_config("default_duration", "forever")
+        self.assertEqual(self.cfg.get("default_duration"), C.DURATION_ALWAYS)
+        app.set_config("default_target", "by command line")
+        self.assertEqual(self.cfg.get("default_target"), C.TARGET_COMMAND_LINE)
+        app.set_config("default_target", "executable")
+        app.set_config("default_action", "drop")
+        self.assertEqual(self.cfg.get("default_action"), C.ACTION_DENY)
+        # invalid target rejected
+        with self.assertRaises(Exception):
+            app.set_config("default_target", "bogus-target")
+        self.start_daemon()
+        # default target executable -> queue approve without --by uses path
+        conn = ui_pb2.Connection(
+            protocol="tcp4", src_ip="10.0.0.5", src_port=50000,
+            dst_ip="1.2.3.4", dst_host="example.com", dst_port=443,
+            user_id=1000, process_id=1234, process_path="/usr/bin/curl",
+            process_cwd="/home/u", process_args=["curl", "https://example.com"],
+        )
+        rule = self.stub.AskRule(conn)
+        self.assertEqual(rule.operator.operand, "process.path")
+        self.assertEqual(rule.duration, "always")
+        self.assertEqual(rule.action, "deny")
+        qid = self.db.list_queue("pending")[0]["id"]
+        res = self.cli("queue", "approve", str(qid), "--json")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["rule"]["operator"]["operand"], "process.path")
+        self.assertEqual(data["rule"]["operator"]["data"], "/usr/bin/curl")
+        self.assertEqual(data["rule"]["duration"], "always")
+        self.assertEqual(data["rule"]["action"], "allow")
+        self.assertEqual(data["removed_auto_rules"], [rule.name])
+
+        # change target/duration/action and verify AskRule honours them
+        self.cfg.set("default_target", "destination_port")
+        self.cfg.set("default_duration", "30s")
+        self.cfg.set("default_action", "reject")
+        conn2 = ui_pb2.Connection(
+            protocol="tcp4", src_ip="10.0.0.5", src_port=50001,
+            dst_ip="9.9.9.9", dst_host="other.example", dst_port=8443,
+            user_id=1000, process_id=2345, process_path="/usr/bin/wget",
+            process_cwd="/home/u", process_args=["wget", "https://other.example"],
+        )
+        rule2 = self.stub.AskRule(conn2)
+        self.assertEqual(rule2.action, "reject")
+        self.assertEqual(rule2.duration, "30s")
+        self.assertEqual(rule2.operator.operand, "dest.port")
+        self.assertEqual(rule2.operator.data, "8443")
 
     def test_task_and_expiry_and_offline_outbox(self):
         self.start_daemon()
