@@ -1,13 +1,16 @@
 PYTHON ?= python3
 PREFIX ?= /usr/local
 
-.PHONY: test install proto clean
+.PHONY: test install proto release clean
 
 test:
 	$(PYTHON) -m unittest -v tests.test_outwatch
 
 install:
 	$(PYTHON) -m pip install --break-system-packages . || $(PYTHON) -m pip install .
+
+release:
+	$(PYTHON) scripts/build_release.py
 
 proto:
 	$(PYTHON) -m grpc_tools.protoc -I proto --python_out=outwatch/proto --grpc_python_out=outwatch/proto proto/ui.proto

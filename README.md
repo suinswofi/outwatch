@@ -74,6 +74,107 @@ terminal CLI and numbered interactive menu.
 
 ---
 
+## Downloads and release artifacts
+
+Release artifacts are published on the repository's GitHub Releases page
+(private repository — use `gh release download` or the web UI while signed in):
+
+- **Debian / Ubuntu:** `outwatch_<version>-1_all.deb`
+- **Fedora / RHEL / Rocky / Alma:** `outwatch-<version>-1.noarch.rpm`
+- **Portable (no apt/dnf/pip needed):** `outwatch-<version>-portable-linux-x86_64.tar.gz`
+- **Source release:** `outwatch-<version>-source.tar.gz`
+- **Python wheel:** `outwatch-<version>-py3-none-any.whl`
+- **Checksums:** `SHA256SUMS`
+
+### Debian / Ubuntu (.deb)
+
+```bash
+# from a downloaded release asset
+sudo apt install ./outwatch_0.1.0-1_all.deb
+# or if using dpkg directly:
+sudo dpkg -i outwatch_0.1.0-1_all.deb
+sudo apt -f install   # resolve python3-grpcio / python3-protobuf if missing
+
+sudo systemctl enable --now outwatch
+outwatch status
+```
+
+The package installs `/usr/bin/outwatch`, the Python package under
+`/usr/lib/outwatch`, a default `/etc/outwatch/config.json` (conffile), a
+`systemd` unit and tmpfiles entry. Runtime dependencies are the distro
+packages `python3`, `python3-grpcio` and `python3-protobuf`.
+
+### Fedora / RHEL / Rocky / Alma (.rpm)
+
+```bash
+sudo dnf install ./outwatch-0.1.0-1.noarch.rpm
+# or: sudo rpm -i outwatch-0.1.0-1.noarch.rpm
+# (install python3-grpcio and python3-protobuf first if your repos need it)
+
+sudo systemctl enable --now outwatch
+outwatch status
+```
+
+### Portable tarball (no apt/dnf/pip)
+
+Extract anywhere and run directly. It needs only `python3` on the host
+(Linux x86_64, Python 3.9–3.13). Runtime wheels for `grpcio`, `protobuf` and
+`typing_extensions` are bundled inside the tarball and extracted to a per-user
+cache (`~/.cache/outwatch/...`) on first run — no network, package manager, or
+`pip` required.
+
+```bash
+tar xzf outwatch-0.1.0-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.0-portable
+./outwatch --help
+./outwatch status
+sudo ./outwatch serve            # or run as a systemd service
+```
+
+To run it as a service from a portable directory, point a unit at the absolute
+path of the extracted `outwatch` script (for example
+`ExecStart=/opt/outwatch-0.1.0-portable/outwatch serve`). For a system-wide
+CLI symlink:
+
+```bash
+sudo ln -s /opt/outwatch-0.1.0-portable/outwatch /usr/local/bin/outwatch
+```
+
+### Source tarball (manual install)
+
+```bash
+tar xzf outwatch-0.1.0-source.tar.gz
+cd outwatch-0.1.0
+
+# Option A: run straight from the checkout (requires python3-grpcio/protobuf)
+./bin/outwatch --help
+
+# Option B: install with pip (creates the `outwatch` entry point)
+python3 -m pip install .
+# or: make install
+
+# Option C: install into a virtualenv / pipx
+python3 -m venv ~/.venvs/outwatch && ~/.venvs/outwatch/bin/pip install .
+```
+
+Source installs do not include a systemd unit by default; copy
+`contrib/outwatch.service` to `/etc/systemd/system/` and adjust `ExecStart` if
+your `outwatch` binary is not at `/usr/local/bin/outwatch`.
+
+### Building release artifacts from source
+
+```bash
+python3 scripts/build_release.py
+# or: make release
+```
+
+This writes `.deb`, `.rpm`, source and portable tarballs, a Python wheel and
+`SHA256SUMS` into `dist/`. Building the `.rpm` requires `rpmbuild` (from the
+`rpm`/`rpm-build` package); the `.deb` builder requires `dpkg-deb`; the
+portable tarball uses `pip download` to fetch manylinux wheels.
+
+---
+
 ## Installation
 
 Requirements: Linux, Python 3.9+, `grpcio`, `protobuf`, and an installed

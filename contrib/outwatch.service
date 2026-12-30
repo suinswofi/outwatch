@@ -13,6 +13,8 @@ RestartSec=2
 # (default unix:///tmp/osui.sock) and stores state in /var/lib/outwatch.
 User=root
 Group=root
+StateDirectory=outwatch
+StateDirectoryMode=0750
 RuntimeDirectory=outwatch
 RuntimeDirectoryMode=0750
 
