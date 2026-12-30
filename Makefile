@@ -1,13 +1,13 @@
 PYTHON ?= python3
 PREFIX ?= /usr/local
 
-.PHONY: test test-real test-live install proto release clean
+.PHONY: test test-real test-live install proto release clean daemon
 
 test:
 	$(PYTHON) -m unittest discover -v -s tests -p 'test_*.py'
 
 test-real:
-	$(PYTHON) scripts/fetch_opensnitchd.py
+	$(PYTHON) scripts/build_opensnitchd.py
 	$(PYTHON) -m unittest -v tests.test_real_daemon
 
 test-live:
@@ -18,6 +18,9 @@ install:
 
 release:
 	$(PYTHON) scripts/build_release.py
+
+daemon:
+	$(PYTHON) scripts/build_opensnitchd.py
 
 proto:
 	$(PYTHON) -m grpc_tools.protoc -I proto --python_out=outwatch/proto --grpc_python_out=outwatch/proto proto/ui.proto

@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenSnitch-compatible application firewall daemon
+Documentation=https://github.com/evilsocket/opensnitch/wiki
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=@BINDIR@/opensnitchd -config-file /etc/opensnitchd/default-config.json -rules-path /etc/opensnitchd/rules -fw-config-file /etc/opensnitchd/system-fw.json
+Restart=always
+RestartSec=30
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

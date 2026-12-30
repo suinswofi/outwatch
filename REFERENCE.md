@@ -26,10 +26,12 @@
   protocol-compatible with the upstream OpenSnitch daemon.
 - **`outwatch`** — the console CLI and interactive menu front-end that talks to
   `outwatchd`.
-- **Upstream OpenSnitch daemon (`opensnitchd`)** — the unchanged interception
-  engine from OpenSnitch that handles netfilter/eBPF packet filtering. It is
-  wire-compatible with `outwatchd`; its upstream systemd unit is
-  `opensnitch.service`. You do not need `opensnitch-ui` at all.
+- **OpenSnitch-compatible daemon (`opensnitchd`)** — the interception engine
+  (netfilter/eBPF packet filtering). outwatch vendors its upstream source and
+  eBPF C programs in `third_party/opensnitch/`, and release packages/portable
+  tarballs bundle a build of it plus the eBPF objects. It is wire-compatible
+  with `outwatchd` and uses the `opensnitch.service` systemd unit. You do not
+  need the separate upstream `opensnitch` package or `opensnitch-ui`.
 
 `outwatchd` requires **no Qt, no PyQt, no X11/Wayland and no display server**.
 The `outwatch serve` command remains available as an alias for `outwatchd`.
@@ -97,8 +99,8 @@ a plain terminal CLI and numbered interactive menu.
 Release artifacts are published on the public GitHub Releases page
 (<https://github.com/suinswofi/outwatch/releases>; `gh release download` also works):
 
-- **Debian / Ubuntu:** `outwatch_<version>-1_all.deb`
-- **Fedora / RHEL / Rocky / Alma:** `outwatch-<version>-1.noarch.rpm`
+- **Debian / Ubuntu:** `outwatch_<version>-1_amd64.deb`
+- **Fedora / RHEL / Rocky / Alma:** `outwatch-<version>-1.x86_64.rpm`
 - **Portable (no apt/dnf/pip needed):** `outwatch-<version>-portable-linux-x86_64.tar.gz`
 - **Source release:** `outwatch-<version>-source.tar.gz`
 - **Python wheel:** `outwatch-<version>-py3-none-any.whl`
@@ -108,38 +110,38 @@ Release artifacts are published on the public GitHub Releases page
 
 ```bash
 # from a downloaded release asset
-sudo apt install ./outwatch_0.1.6-1_all.deb
+sudo apt install ./outwatch_0.1.7-1_amd64.deb
 # or if using dpkg directly:
-sudo dpkg -i outwatch_0.1.6-1_all.deb
+sudo dpkg -i outwatch_0.1.7-1_amd64.deb
 sudo apt -f install   # resolve python3-grpcio / python3-protobuf if missing
 
 sudo outwatch setup
 sudo systemctl enable --now outwatchd
 # outwatchd.service has Wants=opensnitch.service, so systemd starts the
-# upstream OpenSnitch-compatible daemon service automatically if installed.
+# bundled OpenSnitch-compatible daemon automatically.
 outwatch status
 ```
 
-The package installs `/usr/bin/outwatch` and `/usr/bin/outwatchd`, the Python
-package under `/usr/lib/outwatch`, a default `/etc/outwatch/config.json`
-(conffile), the `outwatchd.service` systemd unit, tmpfiles entry, and SSH-safety
-systemd drop-ins for the upstream `opensnitch.service` / `opensnitchd.service`.
-Its post-install step automatically patches an existing
-`/etc/opensnitchd/default-config.json` with safe first-run settings. Runtime
-dependencies are the distro packages `python3`, `python3-grpcio` and
-`python3-protobuf`.
+The package is standalone: it installs `/usr/bin/outwatch`,
+`/usr/bin/outwatchd`, `/usr/bin/opensnitchd` (built from the vendored source),
+`/usr/lib/outwatch`, `/usr/lib/opensnitchd/ebpf/*.o`, `/etc/outwatch/config.json`,
+safe `/etc/opensnitchd/*` configs/rules, `outwatchd.service`,
+`opensnitch.service`, tmpfiles entry, and SSH-safety systemd drop-ins. It
+provides/conflicts with the upstream `opensnitch` package (do not install both).
+Runtime dependencies are `python3`, `python3-grpcio`, `python3-protobuf`,
+`libnetfilter-queue1`, `libnfnetlink0` and `libc6`.
 
 ### Fedora / RHEL / Rocky / Alma (.rpm)
 
 ```bash
-sudo dnf install ./outwatch-0.1.6-1.noarch.rpm
-# or: sudo rpm -i outwatch-0.1.6-1.noarch.rpm
+sudo dnf install ./outwatch-0.1.7-1.x86_64.rpm
+# or: sudo rpm -i outwatch-0.1.7-1.x86_64.rpm
 # (install python3-grpcio and python3-protobuf first if your repos need it)
 
 sudo outwatch setup
 sudo systemctl enable --now outwatchd
 # outwatchd.service has Wants=opensnitch.service, so systemd starts the
-# upstream OpenSnitch-compatible daemon service automatically if installed.
+# bundled OpenSnitch-compatible daemon automatically.
 outwatch status
 ```
 
@@ -152,8 +154,8 @@ cache (`~/.cache/outwatch/...`) on first run — no network, package manager, or
 `pip` required.
 
 ```bash
-tar xzf outwatch-0.1.6-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.6-portable
+tar xzf outwatch-0.1.7-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.7-portable
 ./outwatch --help
 ./outwatch status
 sudo ./outwatch setup            # SSH-safe daemon setup
@@ -162,19 +164,32 @@ sudo ./outwatchd                 # run the outwatch daemon (or ./outwatch serve)
 
 To run it as a service from a portable directory, point a unit at the absolute
 path of the extracted `outwatchd` script (for example
-`ExecStart=/opt/outwatch-0.1.6-portable/outwatchd`). For system-wide CLI
+`ExecStart=/opt/outwatch-0.1.7-portable/outwatchd`). For system-wide CLI
 symlinks:
 
 ```bash
-sudo ln -s /opt/outwatch-0.1.6-portable/outwatch /usr/local/bin/outwatch
-sudo ln -s /opt/outwatch-0.1.6-portable/outwatchd /usr/local/bin/outwatchd
+sudo ln -s /opt/outwatch-0.1.7-portable/outwatch /usr/local/bin/outwatch
+sudo ln -s /opt/outwatch-0.1.7-portable/outwatchd /usr/local/bin/outwatchd
 ```
+
+The portable tarball is also standalone: it bundles `opensnitchd`, the eBPF
+objects under `ebpf/`, and a relative-path config under `opensnitchd-config/`.
+From the extracted directory:
+
+```bash
+sudo ./outwatch setup --daemon-config ./opensnitchd-config/default-config.json --no-dropin
+sudo ./outwatchd &                # or run under systemd/tmux
+sudo ./opensnitchd -config-file ./opensnitchd-config/default-config.json
+```
+
+Run `opensnitchd` from the extracted directory (its config uses relative
+`./ebpf` and `./opensnitchd-config/...` paths).
 
 ### Source tarball (manual install)
 
 ```bash
-tar xzf outwatch-0.1.6-source.tar.gz
-cd outwatch-0.1.6
+tar xzf outwatch-0.1.7-source.tar.gz
+cd outwatch-0.1.7
 
 # Option A: run straight from the checkout (requires python3-grpcio/protobuf)
 ./bin/outwatch --help
@@ -189,7 +204,18 @@ python3 -m venv ~/.venvs/outwatch && ~/.venvs/outwatch/bin/pip install .
 
 Source installs do not include a systemd unit by default; copy
 `contrib/outwatchd.service` to `/etc/systemd/system/` and adjust `ExecStart` if
-your `outwatchd` binary is not at `/usr/local/bin/outwatchd`.
+your `outwatchd` binary is not at `/usr/local/bin/outwatchd`. To build the
+vendored OpenSnitch-compatible daemon and eBPF objects from source:
+
+```bash
+python3 scripts/build_opensnitchd.py
+# outputs build/opensnitchd/{opensnitchd,ebpf/*.o}
+```
+
+Build prerequisites: Go >= 1.25, a C compiler with `libnetfilter_queue` headers
+(`libnetfilter-queue-dev`/`libnfnetlink-dev` on Debian/Ubuntu, or
+`libnetfilter_queue-devel` on Fedora), `clang`, `llc`/`llvm-strip`, and kernel
+headers (`linux-headers-$(uname -r)` / `kernel-devel`).
 
 ### Building release artifacts from source
 
@@ -198,18 +224,21 @@ python3 scripts/build_release.py
 # or: make release
 ```
 
-This writes `.deb`, `.rpm`, source and portable tarballs, a Python wheel and
-`SHA256SUMS` into `dist/`. Building the `.rpm` requires `rpmbuild` (from the
-`rpm`/`rpm-build` package); the `.deb` builder requires `dpkg-deb`; the
-portable tarball uses `pip download` to fetch manylinux wheels.
+This writes standalone `.deb`, `.rpm`, source and portable tarballs (including
+`opensnitchd` + eBPF objects built from `third_party/opensnitch/`), a Python
+wheel and `SHA256SUMS` into `dist/`. Building the `.rpm` requires `rpmbuild`
+(from the `rpm`/`rpm-build` package); the `.deb` builder requires `dpkg-deb`;
+the portable tarball uses `pip download` to fetch manylinux wheels; the
+vendored daemon/eBPF build requires the prerequisites listed above.
 
 ---
 
 ## Installation
 
-Requirements: Linux, Python 3.9+, `grpcio`, `protobuf`, and an installed
-OpenSnitch-compatible interception daemon (upstream `opensnitchd`). No GUI
-packages are needed.
+Requirements: Linux, Python 3.9+, `grpcio`, `protobuf`. Release packages and
+the portable tarball include the vendored OpenSnitch-compatible interception
+daemon and eBPF objects, so no separate `opensnitch` package is required. No
+GUI packages are needed.
 
 From a source checkout:
 
@@ -235,10 +264,10 @@ sudo apt install python3 python3-pip
 
 ### Run outwatchd
 
-The upstream daemon default config (`/etc/opensnitchd/default-config.json`)
-connects to `unix:///tmp/osui.sock`, which is also outwatchd's default. If you
-changed it, `outwatch setup` aligns the daemon's `Server.Address` with
-outwatchd's `ui_socket` automatically.
+The bundled daemon config (`/etc/opensnitchd/default-config.json`) connects to
+`unix:///tmp/osui.sock`, which is also outwatchd's default. If you changed it,
+`outwatch setup` aligns the daemon's `Server.Address` with outwatchd's
+`ui_socket` automatically.
 
 ```bash
 sudo outwatchd
@@ -254,9 +283,8 @@ sudo systemctl enable --now outwatchd
 
 `outwatchd.service` declares `After=opensnitch.service` and
 `Wants=opensnitch.service`, so enabling/starting `outwatchd` also starts the
-upstream OpenSnitch-compatible daemon service if it is installed. You only need
-one `systemctl enable --now outwatchd` command. If your upstream daemon uses a
-different unit name, start that unit separately.
+bundled OpenSnitch-compatible daemon. You only need one
+`systemctl enable --now outwatchd` command.
 
 Check status:
 
@@ -274,8 +302,9 @@ inbound connection; the server's SSH replies belong to that established/related
 connection and are not queued as new outbound connections. So outwatchd's
 default-deny rule does **not** block your inbound SSH session.
 
-**The real first-run risk** is the upstream OpenSnitch daemon's stock config:
-it ships with `"Internal": {"FlushConnsOnStart": true}`. On first firewall
+**The real first-run risk** is the upstream OpenSnitch daemon's stock config
+(the vendored package ships a safe config, but older/custom configs may have
+it): `"Internal": {"FlushConnsOnStart": true}`. On first firewall
 load/reload the daemon flushes conntrack and calls `KillAllSockets()`, which
 kills TCP/UDP/SCTP sockets whose destination is not an RFC1918/ULA private
 address. An existing SSH session from a public IP can therefore be dropped
@@ -689,6 +718,40 @@ restarting `outwatchd` (systemd does this automatically).
 
 ---
 
+## Vendored OpenSnitch daemon and eBPF sources
+
+To make the repository and release artifacts standalone, the upstream
+OpenSnitch interception daemon and eBPF C programs are vendored under
+`third_party/opensnitch/`:
+
+- `third_party/opensnitch/daemon/` — upstream Go daemon source (version 1.9.0),
+  including `daemon/vendor/` Go module dependencies and generated
+  `daemon/ui/protocol/ui*.pb.go` for offline builds.
+- `third_party/opensnitch/ebpf_prog/` — eBPF C programs (`opensnitch.c`,
+  `opensnitch-procs.c`, `opensnitch-dns.c`), headers and Makefile.
+- `third_party/opensnitch/LICENSE` and `README.md` — GPL-3.0 license and
+  upstream attribution/commit.
+
+Build both the daemon and eBPF objects from source:
+
+```bash
+python3 scripts/build_opensnitchd.py
+# or: make daemon
+```
+
+Outputs go to `build/opensnitchd/opensnitchd` and
+`build/opensnitchd/ebpf/*.o`. Release `.deb`/`.rpm` packages install the binary
+to `/usr/bin/opensnitchd` and the objects to `/usr/lib/opensnitchd/ebpf/`, and
+ship safe `/etc/opensnitchd/*` defaults. The portable tarball includes the same
+binary/objects with relative-path config under `opensnitchd-config/`.
+
+The eBPF objects are built against the kernel headers available at build time
+(`KERNEL_DIR`/`KERNEL_HEADERS` can override). On a different kernel, rebuild
+with that kernel's headers (`make daemon`) or configure the daemon to use
+`ProcMonitorMethod: proc`/`audit`.
+
+---
+
 ## Testing
 
 ```bash
@@ -696,8 +759,8 @@ restarting `outwatchd` (systemd does this automatically).
 make test
 # or: python3 -m unittest discover -v -s tests -p 'test_*.py'
 
-# Optional: real-kernel E2E with upstream opensnitchd + real curl
-# (downloads opensnitchd into build/test-deps, uses unshare -rn or root)
+# Optional: real-kernel E2E with vendored opensnitchd + real curl
+# (builds build/opensnitchd from third_party/opensnitch, uses unshare -rn or root)
 make test-real
 
 # Optional: live internet test that curls https://example.com through outwatch
@@ -723,11 +786,12 @@ What the tests actually exercise:
 - **Live network curl test** (`OUTWATCH_LIVE_NETWORK_TESTS=1`): real
   `curl https://example.com/` through an HTTP CONNECT gate that applies outwatch
   allow/deny decisions (denied first, queued, approved by host+path, succeeds).
-- **Real-kernel E2E** (`tests/test_real_daemon.py`, `make test-real`): downloads
-  the pinned upstream OpenSnitch v1.8.0 `opensnitchd` binary + libnetfilter-queue
-  into `build/test-deps/`, runs it with real outwatchd inside an isolated network
-  namespace (`unshare -rn`, or as root), and drives real `curl` traffic through
-  the kernel NFQUEUE interception path:
+- **Real-kernel E2E** (`tests/test_real_daemon.py`, `make test-real`): builds the
+  vendored upstream OpenSnitch daemon + eBPF objects from
+  `third_party/opensnitch/` via `scripts/build_opensnitchd.py`, runs it with
+  real outwatchd inside an isolated network namespace (`unshare -rn`, or as
+  root), and drives real `curl` traffic through the kernel NFQUEUE interception
+  path:
   1. first `curl` is denied by default and queued;
   2. approving the queue item removes the automatic deny rule and `curl` succeeds;
   3. adding a deny rule blocks `curl`;
@@ -799,4 +863,8 @@ license.
 - `proto/ui.proto` and generated `outwatch/proto/ui_pb2*.py` are derived from
   OpenSnitch's protocol definition and remain under the OpenSnitch project's
   GPL-3.0-or-later terms.
+- `third_party/opensnitch/` contains vendored upstream OpenSnitch daemon and
+  eBPF sources (upstream commit
+  `a1353848ba1b660320e90cefea782c3fba272c00`), licensed GPL-3.0-or-later. See
+  `third_party/opensnitch/README.md` and `third_party/opensnitch/LICENSE`.
 - Runtime dependencies: `grpcio` (Apache-2.0) and `protobuf` (BSD-3-Clause).

@@ -24,10 +24,10 @@ def _find_opensnitchd():
     env_bin = os.environ.get("OPENSNITCHD_BIN")
     if env_bin and os.path.isfile(env_bin):
         return env_bin, os.environ.get("OPENSNITCHD_LIBDIR", "")
-    cached = ROOT / "build" / "test-deps" / "opensnitchd-root" / "usr" / "bin" / "opensnitchd"
-    libdir = ROOT / "build" / "test-deps" / "opensnitchd-root" / "usr" / "lib" / "x86_64-linux-gnu"
-    if cached.is_file():
-        return str(cached), str(libdir) if libdir.is_dir() else ""
+    built = ROOT / "build" / "opensnitchd" / "opensnitchd"
+    libdir = ROOT / "build" / "opensnitchd" / "lib"
+    if built.is_file():
+        return str(built), str(libdir) if libdir.is_dir() else os.environ.get("OPENSNITCHD_LIBDIR", "")
     which = shutil.which("opensnitchd")
     if which:
         return which, os.environ.get("OPENSNITCHD_LIBDIR", "")
@@ -58,7 +58,7 @@ class RealDaemonE2ETests(unittest.TestCase):
         binary, libdir = _find_opensnitchd()
         if not binary:
             self.skipTest(
-                "opensnitchd not available; run scripts/fetch_opensnitchd.py or `make test-real`"
+                "opensnitchd not built; run scripts/build_opensnitchd.py or `make test-real`"
             )
         wrapper = _netns_wrapper()
         if wrapper is None:

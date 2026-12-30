@@ -26,6 +26,10 @@ display server required.
   **regexp** — e.g. matching dynamically named `/tmp/test<digits>/curl`.
 - Also includes rules, nodes, events, statistics, nftables firewall, netstat,
   process monitor, alerts, preferences, hooks/downloaders and a systemd unit.
+- **Standalone:** the upstream OpenSnitch daemon and eBPF C sources are vendored
+  under `third_party/opensnitch/`; release packages and portable tarball bundle
+  a built `opensnitchd` + eBPF objects, so no separate `opensnitch` package is
+  needed.
 - **SSH:** inbound SSH is not outbound-intercepted. Run `sudo outwatch setup`
   once before first daemon start to disable upstream `FlushConnsOnStart` (which
   can kill existing public-IP SSH sockets).
@@ -36,17 +40,17 @@ Download from [GitHub Releases](https://github.com/suinswofi/outwatch/releases):
 
 ```bash
 # Debian / Ubuntu
-sudo apt install ./outwatch_0.1.6-1_all.deb
+sudo apt install ./outwatch_0.1.7-1_amd64.deb
 
 # Fedora / RHEL / Rocky / Alma
-sudo dnf install ./outwatch-0.1.6-1.noarch.rpm
+sudo dnf install ./outwatch-0.1.7-1.x86_64.rpm
 
 # Portable — no apt/dnf/pip needed (extract and run ./outwatch or ./outwatchd)
-tar xzf outwatch-0.1.6-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.6-portable
+tar xzf outwatch-0.1.7-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.7-portable
 ```
 
-Source tarball: extract `outwatch-0.1.6-source.tar.gz`, then run
+Source tarball: extract `outwatch-0.1.7-source.tar.gz`, then run
 `./bin/outwatch --help` (needs `python3-grpcio` / `python3-protobuf`) or install
 with `python3 -m pip install .`. Full details in
 [REFERENCE.md](REFERENCE.md#downloads-and-release-artifacts).

@@ -15,7 +15,7 @@ import threading
 from typing import Any, Dict, Optional
 
 APP_NAME = "outwatch"
-VERSION = "0.1.6"
+VERSION = "0.1.7"
 
 # Actions
 ACTION_ALLOW = "allow"
