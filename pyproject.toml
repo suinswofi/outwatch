@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "outwatch"
+version = "0.1.0"
+description = "Headless console UI for the OpenSnitch daemon (no Qt/GUI required)"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "grpcio>=1.62.0",
+    "protobuf>=4.25.0",
+]
+
+[project.scripts]
+outwatch = "outwatch.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["outwatch*"]
+
+[tool.setuptools.package-data]
+"outwatch.proto" = ["*.py"]

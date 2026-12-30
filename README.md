@@ -1,0 +1,512 @@
+# outwatch
+
+**outwatch** is a headless, console-based replacement for the OpenSnitch GUI
+(`opensnitch-ui`) designed for Linux servers managed over SSH.
+
+> **Direct inspiration:** outwatch is an independent, console-first
+> reimplementation inspired by and wire-compatible with
+> [OpenSnitch](https://github.com/evilsocket/opensnitch), the GNU/Linux
+> application firewall by Simone Margaritelli and contributors. It reuses the
+> OpenSnitch daemon (`opensnitchd`) and its `ui.proto` gRPC protocol, while
+> replacing the PyQt desktop UI with a terminal/SSH workflow.
+>
+> **License:** outwatch is distributed under the **GNU General Public License
+> v3.0 (GPL-3.0-or-later)**, the same license used by OpenSnitch. See
+> [LICENSE](LICENSE) and the [License and attribution](#license-and-attribution)
+> section below.
+
+It speaks the same local gRPC "UI" protocol as `opensnitchd`, so it reuses the
+existing OpenSnitch daemon for netfilter/eBPF interception and rule enforcement
+while requiring **no Qt, no PyQt, no X11/Wayland and no display server**.
+
+Unknown outbound connections are **denied immediately by default** and added to
+a persistent review queue. You review that queue from the console — interactively
+or with commands — and approve/deny items by destination hostname, IP, network,
+port, command line, executable path, user, PID, checksum, environment variable,
+and more.
+
+---
+
+## How it works (no GUI involved)
+
+```
+                     local Unix socket (gRPC "UI" protocol)
+┌──────────────┐  Subscribe / Notifications / AskRule / Ping / PostAlert  ┌─────────────────┐
+│ opensnitchd  │ ◄─────────────────────────────────────────────────────► │ outwatch serve  │
+│ (unchanged)  │                                                           │ headless daemon │
+└──────────────┘                                                           └────────┬────────┘
+      │ netfilter / eBPF                                                           │
+      ▼                                                                            │ SQLite + local control socket
+  Linux kernel                                                            ┌────────▼────────┐
+                                                                          │ outwatch CLI /  │
+                                                                          │ interactive     │
+                                                                          │ menus over SSH  │
+                                                                          └─────────────────┘
+```
+
+The word "UI" in OpenSnitch's `ui.proto` is just the name of the gRPC service
+that `opensnitchd` connects to. It is **not** a graphical UI. `outwatch serve`
+implements that service headlessly; the human-facing application is a plain
+terminal CLI and numbered interactive menu.
+
+---
+
+## Feature translation (OpenSnitch UI → outwatch)
+
+| OpenSnitch GUI feature | outwatch console equivalent |
+|---|---|
+| Connection prompt popup with timeout / allow / deny / reject | Immediate default deny + persistent queue; review later with `outwatch queue` or menu `1` |
+| Prompt advanced fields (dest IP, port, UID, checksum, env) | Approval selectors (`--by host,ip,network,port,path,cmdline,user,pid,md5,sha1,env:NAME,...`) or composite AND rules |
+| Rules editor (simple, regexp, network, range, list, lists) | `outwatch rules add/show/edit/delete/enable/disable/duplicate/export/import/apply` + menu `2` |
+| Rules tree: permanent/temporary, per-node | `rules list --kind permanent|temporary --node ...`; temporary rule expiry timers |
+| Nodes view, node config, start/stop interception, node monitor | `outwatch nodes ...`, `nodes config`, `nodes interception on|off`, `nodes monitor` |
+| Events/connections table with search, details, new rule from event, CSV export | `outwatch events list/show/new-rule/export/clear` + menu `4` |
+| Statistics tabs (hosts, processes, addresses, ports, users) | `outwatch stats hosts|procs|addrs|ports|users` + menu `5` |
+| System firewall (nftables): enable/disable, input/output policy, chains/rules, reorder, allow in/out services, profiles | `outwatch fw ...` + menu `6` (including raw JSON edit) |
+| Netstat sockets monitor | `outwatch netstat start/stop/show` + menu `7` |
+| Process details monitor (status, descriptors, I/O, maps, stack, env) | `outwatch process start/stop/show --tab ...` + menu `8` |
+| Alerts | `outwatch alerts list/show/delete/clear` + menu `9` |
+| Preferences (timeouts, default action/duration, rule duration filter, DB, gRPC server options, auth/TLS, notifications, persistence) | `outwatch config ...` + menu `10` |
+| Plugins/actions: downloader, list subscriptions, notifications | `outwatch actions ...` + menu `11`; `notify_command`/`queue_notify_command` hooks; color highlighting |
+| SQLite history, old-record purge, vacuum/optimize | `outwatch config db ...` + menu `12` |
+| Tray menu: enable/disable interception, quit | `outwatch nodes interception ...`, `outwatch shutdown`, menu `13` |
+| Autostart | `contrib/outwatch.service` systemd unit |
+
+---
+
+## Installation
+
+Requirements: Linux, Python 3.9+, `grpcio`, `protobuf`, and an installed
+`opensnitchd`. No GUI packages are needed.
+
+From a source checkout:
+
+```bash
+cd outwatch
+python3 -m pip install .
+# or run directly without installing:
+./bin/outwatch --help
+```
+
+If your distro blocks system pip installs:
+
+```bash
+python3 -m pip install --break-system-packages .
+# or use pipx / a virtualenv
+```
+
+System packages that may be needed on a minimal server:
+
+```bash
+sudo apt install python3 python3-pip
+```
+
+### Run the headless service
+
+The daemon default config (`/etc/opensnitchd/default-config.json`) connects to
+`unix:///tmp/osui.sock`, which is also outwatch's default. If you changed it,
+make sure outwatch's `ui_socket` matches the daemon's `Server.Address`.
+
+```bash
+sudo outwatch serve
+```
+
+Or install it as a systemd service:
+
+```bash
+sudo cp contrib/outwatch.service /etc/systemd/system/outwatch.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now outwatch
+```
+
+Check status:
+
+```bash
+outwatch status
+```
+
+> **Security note:** while outwatch is connected, it overrides the daemon's
+> `DefaultAction` to `deny` (the default). If outwatch is stopped, `opensnitchd`
+> falls back to its own `DefaultAction` from `/etc/opensnitchd/default-config.json`
+> (OpenSnitch ships with `"DefaultAction": "allow"`). For fail-closed behaviour
+> even when outwatch is down, set the daemon's default action to deny, e.g.:
+>
+> ```bash
+> outwatch nodes config NODE_ADDR --set DefaultAction=deny
+> ```
+>
+> or edit `/etc/opensnitchd/default-config.json` and restart `opensnitchd`.
+
+---
+
+## Queue workflow (default deny + review later)
+
+When `opensnitchd` asks outwatch about an unknown connection:
+
+1. outwatch immediately returns a `deny` rule (duration `once`) so the packet is
+   dropped right away.
+2. The connection details are stored in a persistent SQLite queue. Repeated
+   attempts from the same process/command to the same destination are grouped
+   together with a hit counter instead of flooding the queue.
+3. You review later with a command or the interactive menu.
+
+```bash
+# See what is waiting
+outwatch queue list
+
+# Inspect full details (env, checksums, process tree, cwd, source, ...)
+outwatch queue show 12
+
+# Approve by destination hostname only
+outwatch queue approve 12 --by host
+
+# Approve only for this executable AND this host, forever
+outwatch queue approve 12 --by host,path --duration always
+
+# Approve by destination IP network (/16) and port
+outwatch queue approve 12 --by network:16,port
+
+# Block the destination hostname permanently
+outwatch queue deny 12 --by host --duration always
+
+# Reject (kill socket) instead of drop, or just dismiss without a rule
+outwatch queue reject 12 --by ip
+outwatch queue dismiss 12
+
+# Approve interactively with the menu wizard
+outwatch queue review
+# or: outwatch menu  -> 1) Pending connection queue
+```
+
+### Available approval selectors
+
+Pass one or many (comma separated) with `--by`; multiple selectors become an
+AND/list rule. In the interactive wizard you can pick them by number.
+
+| Selector | Rule generated |
+|---|---|
+| `host` / `hostname` | `dest.host` exact match (falls back to `dest.ip` if no hostname) |
+| `ip` / `dst_ip` | `dest.ip` exact match |
+| `network` / `network:16` | `dest.network` CIDR (default `/24` IPv4, `/64` IPv6) |
+| `domain` | regexp on `dest.host` matching the host and all subdomains |
+| `port` | `dest.port` |
+| `proto` | `protocol` |
+| `path` / `exe` / `executable` | `process.path` |
+| `exe_name` | regexp matching executable basename anywhere |
+| `cmdline` / `command` | `process.command` (full command line) |
+| `user` / `uid` | `user.id` |
+| `pid` | `process.id` |
+| `md5` / `sha1` | process checksum |
+| `env:NAME` | `process.env.NAME` |
+| `src_ip`, `src_port` | source address/port |
+| `connection` | executable path + destination host/IP + destination port |
+| `all-fields` | path + cmdline + host/IP + port + protocol + user |
+
+Other flags for `approve`/`deny`/`reject`:
+`--action allow|deny|reject`, `--duration always|until\ restart|once|30s|5m|15m|30m|1h|12h`,
+`--node ADDR`, `--apply-all`, `--name`, `--description`, `--precedence`,
+`--nolog`, `--sensitive`, `--force`, `--no-notify`, `--json`.
+
+---
+
+## Interactive console
+
+```bash
+outwatch menu
+# or jump directly to a section:
+outwatch menu queue
+outwatch menu rules
+outwatch menu fw
+```
+
+Numbered menus cover:
+
+1. Pending connection queue
+2. Rules (add/edit/delete/toggle/change/duplicate/export/import/apply)
+3. Nodes (config, interception, monitor, delete)
+4. Connection events (view/new rule/filter/export/clear)
+5. Statistics
+6. System firewall
+7. Netstat / sockets monitor
+8. Process monitor
+9. Alerts
+10. Preferences
+11. Hooks / downloaders / subscriptions
+12. Database maintenance
+13. Server status / shutdown
+
+Everything is line-oriented and works over any SSH session or serial console.
+
+---
+
+## CLI reference
+
+Global options (before or after the subcommand): `--config FILE`,
+`--data-dir DIR`, `--run-dir DIR`, `--rules-dir DIR`, `--json`.
+
+### Rules
+
+```bash
+outwatch rules list [--node N] [--text T] [--kind permanent|temporary] [--enabled|--disabled]
+outwatch rules show NAME [--node N]
+outwatch rules add --name NAME --action allow|deny|reject --duration always \
+    --condition dest.host=example.com --condition path=/usr/bin/curl \
+    [--precedence] [--nolog] [--sensitive] [--disabled] [--node N] [--apply-all]
+outwatch rules add --interactive
+outwatch rules edit NAME [--action ...] [--duration ...] [--description ...] [--precedence|--no-precedence] [--nolog|--no-nolog] [--enabled|--disabled] [--new-name ...] [--interactive]
+outwatch rules delete NAME [--node N] [--yes]
+outwatch rules enable|disable NAME [--node N]
+outwatch rules duplicate NAME [--new-name ...] [--node N]
+outwatch rules apply NAME --node TARGET | --all-nodes
+outwatch rules export [--node N] [--names a,b] [--out DIR_OR_FILE] [--single-file]
+outwatch rules import PATH [--node N] [--apply-all]
+```
+
+Condition syntax for `rules add`:
+
+```
+[type:]operand=value
+```
+
+- `type` is one of `simple` (default), `regexp`, `network`, `range`, `lists`.
+- Operands include `dest.host`, `dest.ip`, `dest.network`, `dest.port`,
+  `protocol`, `process.path`, `process.command`, `process.id`, `user.id`,
+  `user.name`, `process.hash.md5`, `process.hash.sha1`, `source.ip`,
+  `source.port`, `source.network`, `process.env.NAME`, `iface.in`, `iface.out`,
+  `process.parent.path`, `lists.domains`, `lists.domains_regexp`, `lists.ips`,
+  `lists.nets`, `lists.hash.md5`.
+- Friendly aliases work too: `host`, `ip`, `port`, `path`, `exe`, `cmdline`,
+  `user`, `pid`, `md5`, `sha1`, `proto`.
+- Multiple `--condition`/`--and` flags create an AND/list rule.
+- Exported JSON is directly compatible with `opensnitchd` rule files and the
+  OpenSnitch GUI rule format.
+
+Examples:
+
+```bash
+outwatch rules add --name allow-curl --action allow --duration always \
+  --condition path=/usr/bin/curl --condition dest.host=example.com
+
+outwatch rules add --name block-tracker --action deny --duration always \
+  --condition regexp:dest.host='(^|.*\.)tracker\.example$'
+
+outwatch rules add --name allow-lan --action allow --duration always \
+  --condition network:dest.network=192.168.0.0/16
+
+outwatch rules add --name allow-range --action allow --duration always \
+  --condition range:dest.port=8000-9000
+```
+
+### Nodes
+
+```bash
+outwatch nodes list
+outwatch nodes show ADDR
+outwatch nodes config ADDR                    # show daemon config JSON
+outwatch nodes config ADDR --set DefaultAction=deny --set LogLevel=2
+outwatch nodes config ADDR --edit             # edit JSON in $EDITOR
+outwatch nodes interception ADDR on|off
+outwatch nodes monitor ADDR start|stop|show [--interval 5s]
+outwatch nodes delete ADDR [--yes]
+```
+
+### Events and statistics
+
+```bash
+outwatch events list [--limit N] [--action allow|deny|reject] [--node N] [--text T] [--where SQL]
+outwatch events show ID
+outwatch events new-rule ID --by host,path --action allow --duration always
+outwatch events export --out events.csv
+outwatch events clear --yes
+outwatch stats summary
+outwatch stats hosts|procs|addrs|ports|users [--limit N]
+outwatch stats clear --yes
+```
+
+### System firewall (nftables)
+
+```bash
+outwatch fw status [--node N]
+outwatch fw list [--node N] [--raw]
+outwatch fw enable|disable|reload [--node N]
+outwatch fw policy in|out accept|drop [--node N]
+outwatch fw rule-add --direction out --target accept --expr dport:443 \
+  --expr dest_ip:10.0.0.0/8 --description "allow https to LAN"
+outwatch fw rule-delete UUID
+outwatch fw rule-enable|rule-disable UUID
+outwatch fw rule-target UUID accept|drop|reject|...
+outwatch fw rule-move UUID up|down
+outwatch fw service in --port 22 --proto tcp
+outwatch fw profiles
+outwatch fw profile-apply accept-input|accept-output|drop-input|drop-output|FILE
+outwatch fw edit [--node N]     # raw firewall JSON in $EDITOR
+```
+
+Expressions use `statement:value[:option]`, e.g. `dport:443:tcp`,
+`sport:53:udp`, `dest_ip:192.168.1.0/24`, `ct_state:established,related`,
+`iifname:lo`, `log:outwatch:info`, `quota:10/mbytes:over`,
+`limit:10/mbytes/minute:over`, or `raw:ct state=established`.
+
+### Netstat, process details, alerts
+
+```bash
+outwatch netstat start [--node N] [--interval 5s] [--proto 0] [--family 0] [--state 0]
+outwatch netstat show [--node N] [--text T] [--state-filter 1] [--proto-filter 6] [--family-filter 2]
+outwatch netstat stop [--node N]
+outwatch netstat clear --yes
+
+outwatch process start PID [--node N] [--interval 5s]
+outwatch process show PID [--tab status|descriptors|iostats|maps|stack|env|raw]
+outwatch process stop PID [--node N]
+
+outwatch alerts list [--limit N]
+outwatch alerts show ID
+outwatch alerts delete ID
+outwatch alerts clear --yes
+```
+
+### Configuration, hooks, downloaders, maintenance
+
+```bash
+outwatch config list
+outwatch config get KEY
+outwatch config set KEY VALUE
+outwatch config edit
+outwatch config reset --yes
+outwatch config path
+outwatch config db stats|purge [--days N]|vacuum|optimize|clear TABLE --yes
+
+outwatch actions status
+outwatch actions hooks show
+outwatch actions hooks set --notify-command 'logger -t outwatch' --queue-command 'notify-send ...'
+outwatch actions downloaders list
+outwatch actions downloaders add --name blocklists --interval 12 --units hours \
+  --url https://example.com/list.txt=/etc/opensnitchd/lists/domains.txt
+outwatch actions downloaders run blocklists
+outwatch actions downloaders delete blocklists
+outwatch actions subscriptions list|add|delete|run
+
+outwatch tasks list|show|start|stop|clear
+outwatch shutdown
+```
+
+---
+
+## Configuration and files
+
+Defaults depend on privileges:
+
+- Running as **root**:
+  - config: `/etc/outwatch/config.json`
+  - data/SQLite: `/var/lib/outwatch/outwatch.db`
+  - runtime/control socket: `/run/outwatch/control.sock`
+  - gRPC UI socket: `unix:///tmp/osui.sock` (matches OpenSnitch default)
+- Running as a **normal user**:
+  - config: `~/.config/outwatch/config.json`
+  - data: `~/.local/share/outwatch/outwatch.db`
+  - runtime: `~/.local/run/outwatch/`
+- Override everything with `--config`, `--data-dir`, `--run-dir`, or
+  `OUTWATCH_HOME=/some/dir`.
+
+Important settings:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ui_socket` | `unix:///tmp/osui.sock` | gRPC UI service address `opensnitchd` connects to |
+| `control_socket` | runtime dir + `control.sock` | local socket used by CLI to talk to the running server |
+| `default_action` | `deny` | action returned for unknown connections while connected |
+| `queue_enabled` | `true` | enqueue denied connections for review |
+| `queue_approve_duration` | `always` | default duration when approving queue items |
+| `auto_match_existing_rules` | `true` | re-apply matching DB rules on `AskRule` |
+| `ignore_rules` / `ignore_temporary_rules` | `false` / `1` | OpenSnitch-style temporary rule filtering |
+| `db_purge_oldest` / `db_max_days` / `db_purge_interval` | `true` / `7` / `5` | history cleanup |
+| `persist_interception_state` / `interception_enabled` | `false` / `true` | restore paused interception after reconnect |
+| `notify_command` / `queue_notify_command` | `""` | external hook commands (receive JSON on stdin + `OUTWATCH_*` env) |
+| `auth_type` | `none` | `none`, `tls`, or `mtls` for the gRPC UI socket |
+| `auth_cert`, `auth_certkey`, `auth_ca_cert` | `""` | TLS material when enabled |
+| `downloaders` / `list_subscriptions` | `[]` | scheduled list/resource download tasks |
+
+The server reads config at startup; CLI changes that matter at runtime call a
+`reload_config` control request. Socket/auth/server option changes require
+restarting `outwatch serve` (systemd does this automatically).
+
+---
+
+## Testing
+
+```bash
+python3 -m unittest -v tests.test_outwatch
+```
+
+The test suite covers rule matching/selectors/import-export compatibility,
+firewall expressions/profiles/proto round-trips, database queue dedupe,
+gRPC fake-daemon end-to-end flow (Subscribe/Notifications/Ping/PostAlert/AskRule),
+CLI queue approval and notification delivery, task streaming, temporary rule
+expiry, and offline outbox flush after server restart.
+
+---
+
+## Notes and deliberate console adaptations
+
+- **No desktop notifications, tray icon, Qt themes, or GUI dialogs.** Alerts and
+  queue events are logged, stored in SQLite, and optionally forwarded to a
+  command via `notify_command` / `queue_notify_command`.
+- **Prompt timeout is replaced by immediate deny + queue.** This is intentional
+  for headless servers: nothing blocks waiting for a human, and every denied
+  unknown connection remains reviewable.
+- **Temporary rules** use server-side timers and are disabled in the DB and
+  pushed to the daemon when they expire; expired/until-restart rules are
+  disabled when the server starts.
+- **List subscription plugin** is represented as a scheduled downloader task
+  (the daemon's `lists.*` rule operands consume the downloaded files).
+- `proto/ui.proto` and generated stubs mirror the OpenSnitch protocol for wire
+  compatibility. See `LICENSE` (GPL-3.0, same as OpenSnitch).
+
+---
+
+## License and attribution
+
+### Inspired by OpenSnitch
+
+outwatch would not exist without **OpenSnitch**, the GNU/Linux application
+firewall created by Simone Margaritelli and maintained by Gustavo Iñiguez Goia
+and the OpenSnitch contributors:
+
+- Project: <https://github.com/evilsocket/opensnitch>
+- Source reference used for protocol and feature parity: the OpenSnitch source
+  tree (`daemon/`, `ui/`, and `proto/ui.proto`).
+
+outwatch is an independent console reimplementation and is **not** affiliated
+with or endorsed by the OpenSnitch project. It reuses the OpenSnitch daemon
+unmodified and implements the same local gRPC UI service headlessly. The
+protocol definition `proto/ui.proto` and the generated protobuf/gRPC stubs in
+`outwatch/proto/` are derived from OpenSnitch's `proto/ui.proto` for wire
+compatibility. Feature behavior, rule formats, operand names, firewall
+expressions, and preference semantics follow OpenSnitch so existing daemons and
+rule files continue to work.
+
+### License
+
+outwatch is free software: you can redistribute it and/or modify it under the
+terms of the **GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version** (GPL-3.0-or-later).
+
+outwatch is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program. If not, see <https://www.gnu.org/licenses/>. The full license
+text is included in [LICENSE](LICENSE), copied from the OpenSnitch project
+license.
+
+### Third-party notices
+
+- **OpenSnitch** — Copyright (C) 2018 Simone Margaritelli and OpenSnitch
+  contributors. Licensed under GPL-3.0-or-later.
+  <https://github.com/evilsocket/opensnitch>
+- `proto/ui.proto` and generated `outwatch/proto/ui_pb2*.py` are derived from
+  OpenSnitch's protocol definition and remain under the OpenSnitch project's
+  GPL-3.0-or-later terms.
+- Runtime dependencies: `grpcio` (Apache-2.0) and `protobuf` (BSD-3-Clause).
