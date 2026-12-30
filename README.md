@@ -6,18 +6,31 @@
 > **Direct inspiration:** outwatch is an independent, console-first
 > reimplementation inspired by and wire-compatible with
 > [OpenSnitch](https://github.com/evilsocket/opensnitch), the GNU/Linux
-> application firewall by Simone Margaritelli and contributors. It reuses the
-> OpenSnitch daemon (`opensnitchd`) and its `ui.proto` gRPC protocol, while
-> replacing the PyQt desktop UI with a terminal/SSH workflow.
+> application firewall by Simone Margaritelli and contributors. Its daemon is
+> called **`outwatchd`** and speaks the OpenSnitch `ui.proto` gRPC protocol, so
+> it works with the upstream OpenSnitch-compatible interception daemon
+> (`opensnitchd`) while replacing the PyQt desktop UI with a terminal/SSH
+> workflow.
 >
 > **License:** outwatch is distributed under the **GNU General Public License
 > v3.0 (GPL-3.0-or-later)**, the same license used by OpenSnitch. See
 > [LICENSE](LICENSE) and the [License and attribution](#license-and-attribution)
 > section below.
 
-It speaks the same local gRPC "UI" protocol as `opensnitchd`, so it reuses the
-existing OpenSnitch daemon for netfilter/eBPF interception and rule enforcement
-while requiring **no Qt, no PyQt, no X11/Wayland and no display server**.
+### Daemon naming and compatibility
+
+- **`outwatchd`** — outwatch's headless daemon/service. It replaces the
+  `opensnitch-ui` process, implements the same local gRPC "UI" service, and is
+  protocol-compatible with the upstream OpenSnitch daemon.
+- **`outwatch`** — the console CLI and interactive menu front-end that talks to
+  `outwatchd`.
+- **Upstream OpenSnitch daemon (`opensnitchd`)** — the unchanged interception
+  engine from OpenSnitch that handles netfilter/eBPF packet filtering. It is
+  wire-compatible with `outwatchd`; its upstream systemd unit is
+  `opensnitch.service`. You do not need `opensnitch-ui` at all.
+
+`outwatchd` requires **no Qt, no PyQt, no X11/Wayland and no display server**.
+The `outwatch serve` command remains available as an alias for `outwatchd`.
 
 Unknown outbound connections are **denied immediately by default** and added to
 a persistent review queue. You review that queue from the console — interactively
@@ -31,10 +44,11 @@ and more.
 
 ```
                      local Unix socket (gRPC "UI" protocol)
-┌──────────────┐  Subscribe / Notifications / AskRule / Ping / PostAlert  ┌─────────────────┐
-│ opensnitchd  │ ◄─────────────────────────────────────────────────────► │ outwatch serve  │
-│ (unchanged)  │                                                           │ headless daemon │
-└──────────────┘                                                           └────────┬────────┘
+┌──────────────────┐  Subscribe / Notifications / AskRule / Ping / PostAlert  ┌─────────────────┐
+│ OpenSnitch       │ ◄─────────────────────────────────────────────────────► │ outwatchd       │
+│ daemon           │                                                           │ headless daemon │
+│ (opensnitchd,    │                                                           │ (compatible)    │
+│  compatible)     │                                                           └────────┬────────┘
       │ netfilter / eBPF                                                           │
       ▼                                                                            │ SQLite + local control socket
   Linux kernel                                                            ┌────────▼────────┐
@@ -45,9 +59,9 @@ and more.
 ```
 
 The word "UI" in OpenSnitch's `ui.proto` is just the name of the gRPC service
-that `opensnitchd` connects to. It is **not** a graphical UI. `outwatch serve`
-implements that service headlessly; the human-facing application is a plain
-terminal CLI and numbered interactive menu.
+that the OpenSnitch-compatible daemon connects to. It is **not** a graphical UI.
+`outwatchd` implements that service headlessly; the human-facing application is
+a plain terminal CLI and numbered interactive menu.
 
 ---
 
@@ -70,7 +84,7 @@ terminal CLI and numbered interactive menu.
 | Plugins/actions: downloader, list subscriptions, notifications | `outwatch actions ...` + menu `11`; `notify_command`/`queue_notify_command` hooks; color highlighting |
 | SQLite history, old-record purge, vacuum/optimize | `outwatch config db ...` + menu `12` |
 | Tray menu: enable/disable interception, quit | `outwatch nodes interception ...`, `outwatch shutdown`, menu `13` |
-| Autostart | `contrib/outwatch.service` systemd unit |
+| Autostart | `contrib/outwatchd.service` systemd unit |
 
 ---
 
@@ -90,28 +104,36 @@ Release artifacts are published on the repository's GitHub Releases page
 
 ```bash
 # from a downloaded release asset
-sudo apt install ./outwatch_0.1.0-1_all.deb
+sudo apt install ./outwatch_0.1.1-1_all.deb
 # or if using dpkg directly:
-sudo dpkg -i outwatch_0.1.0-1_all.deb
+sudo dpkg -i outwatch_0.1.1-1_all.deb
 sudo apt -f install   # resolve python3-grpcio / python3-protobuf if missing
 
-sudo systemctl enable --now outwatch
+sudo outwatch setup
+sudo systemctl enable --now outwatchd
+sudo systemctl enable --now opensnitch   # upstream OpenSnitch-compatible daemon service
 outwatch status
 ```
 
-The package installs `/usr/bin/outwatch`, the Python package under
-`/usr/lib/outwatch`, a default `/etc/outwatch/config.json` (conffile), a
-`systemd` unit and tmpfiles entry. Runtime dependencies are the distro
-packages `python3`, `python3-grpcio` and `python3-protobuf`.
+The package installs `/usr/bin/outwatch` and `/usr/bin/outwatchd`, the Python
+package under `/usr/lib/outwatch`, a default `/etc/outwatch/config.json`
+(conffile), the `outwatchd.service` systemd unit, tmpfiles entry, and SSH-safety
+systemd drop-ins for the upstream `opensnitch.service` / `opensnitchd.service`.
+Its post-install step automatically patches an existing
+`/etc/opensnitchd/default-config.json` with safe first-run settings. Runtime
+dependencies are the distro packages `python3`, `python3-grpcio` and
+`python3-protobuf`.
 
 ### Fedora / RHEL / Rocky / Alma (.rpm)
 
 ```bash
-sudo dnf install ./outwatch-0.1.0-1.noarch.rpm
-# or: sudo rpm -i outwatch-0.1.0-1.noarch.rpm
+sudo dnf install ./outwatch-0.1.1-1.noarch.rpm
+# or: sudo rpm -i outwatch-0.1.1-1.noarch.rpm
 # (install python3-grpcio and python3-protobuf first if your repos need it)
 
-sudo systemctl enable --now outwatch
+sudo outwatch setup
+sudo systemctl enable --now outwatchd
+sudo systemctl enable --now opensnitch   # upstream OpenSnitch-compatible daemon service
 outwatch status
 ```
 
@@ -124,32 +146,34 @@ cache (`~/.cache/outwatch/...`) on first run — no network, package manager, or
 `pip` required.
 
 ```bash
-tar xzf outwatch-0.1.0-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.0-portable
+tar xzf outwatch-0.1.1-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.1-portable
 ./outwatch --help
 ./outwatch status
-sudo ./outwatch serve            # or run as a systemd service
+sudo ./outwatch setup            # SSH-safe daemon setup
+sudo ./outwatchd                 # run the outwatch daemon (or ./outwatch serve)
 ```
 
 To run it as a service from a portable directory, point a unit at the absolute
-path of the extracted `outwatch` script (for example
-`ExecStart=/opt/outwatch-0.1.0-portable/outwatch serve`). For a system-wide
-CLI symlink:
+path of the extracted `outwatchd` script (for example
+`ExecStart=/opt/outwatch-0.1.1-portable/outwatchd`). For system-wide CLI
+symlinks:
 
 ```bash
-sudo ln -s /opt/outwatch-0.1.0-portable/outwatch /usr/local/bin/outwatch
+sudo ln -s /opt/outwatch-0.1.1-portable/outwatch /usr/local/bin/outwatch
+sudo ln -s /opt/outwatch-0.1.1-portable/outwatchd /usr/local/bin/outwatchd
 ```
 
 ### Source tarball (manual install)
 
 ```bash
-tar xzf outwatch-0.1.0-source.tar.gz
-cd outwatch-0.1.0
+tar xzf outwatch-0.1.1-source.tar.gz
+cd outwatch-0.1.1
 
 # Option A: run straight from the checkout (requires python3-grpcio/protobuf)
 ./bin/outwatch --help
 
-# Option B: install with pip (creates the `outwatch` entry point)
+# Option B: install with pip (creates `outwatch` and `outwatchd` entry points)
 python3 -m pip install .
 # or: make install
 
@@ -158,8 +182,8 @@ python3 -m venv ~/.venvs/outwatch && ~/.venvs/outwatch/bin/pip install .
 ```
 
 Source installs do not include a systemd unit by default; copy
-`contrib/outwatch.service` to `/etc/systemd/system/` and adjust `ExecStart` if
-your `outwatch` binary is not at `/usr/local/bin/outwatch`.
+`contrib/outwatchd.service` to `/etc/systemd/system/` and adjust `ExecStart` if
+your `outwatchd` binary is not at `/usr/local/bin/outwatchd`.
 
 ### Building release artifacts from source
 
@@ -178,7 +202,8 @@ portable tarball uses `pip download` to fetch manylinux wheels.
 ## Installation
 
 Requirements: Linux, Python 3.9+, `grpcio`, `protobuf`, and an installed
-`opensnitchd`. No GUI packages are needed.
+OpenSnitch-compatible interception daemon (upstream `opensnitchd`). No GUI
+packages are needed.
 
 From a source checkout:
 
@@ -202,22 +227,23 @@ System packages that may be needed on a minimal server:
 sudo apt install python3 python3-pip
 ```
 
-### Run the headless service
+### Run outwatchd
 
-The daemon default config (`/etc/opensnitchd/default-config.json`) connects to
-`unix:///tmp/osui.sock`, which is also outwatch's default. If you changed it,
-make sure outwatch's `ui_socket` matches the daemon's `Server.Address`.
+The upstream daemon default config (`/etc/opensnitchd/default-config.json`)
+connects to `unix:///tmp/osui.sock`, which is also outwatchd's default. If you
+changed it, `outwatch setup` aligns the daemon's `Server.Address` with
+outwatchd's `ui_socket` automatically.
 
 ```bash
-sudo outwatch serve
+sudo outwatchd
 ```
 
 Or install it as a systemd service:
 
 ```bash
-sudo cp contrib/outwatch.service /etc/systemd/system/outwatch.service
+sudo cp contrib/outwatchd.service /etc/systemd/system/outwatchd.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now outwatch
+sudo systemctl enable --now outwatchd
 ```
 
 Check status:
@@ -226,17 +252,62 @@ Check status:
 outwatch status
 ```
 
-> **Security note:** while outwatch is connected, it overrides the daemon's
-> `DefaultAction` to `deny` (the default). If outwatch is stopped, `opensnitchd`
-> falls back to its own `DefaultAction` from `/etc/opensnitchd/default-config.json`
-> (OpenSnitch ships with `"DefaultAction": "allow"`). For fail-closed behaviour
-> even when outwatch is down, set the daemon's default action to deny, e.g.:
->
-> ```bash
-> outwatch nodes config NODE_ADDR --set DefaultAction=deny
-> ```
->
-> or edit `/etc/opensnitchd/default-config.json` and restart `opensnitchd`.
+---
+
+## First-time setup and SSH safety
+
+**Short answer on SSH:** OpenSnitch interception is **outbound-only**. An SSH
+session where you connect from your workstation **into** the server is an
+inbound connection; the server's SSH replies belong to that established/related
+connection and are not queued as new outbound connections. So outwatchd's
+default-deny rule does **not** block your inbound SSH session.
+
+**The real first-run risk** is the upstream OpenSnitch daemon's stock config:
+it ships with `"Internal": {"FlushConnsOnStart": true}`. On first firewall
+load/reload the daemon flushes conntrack and calls `KillAllSockets()`, which
+kills TCP/UDP/SCTP sockets whose destination is not an RFC1918/ULA private
+address. An existing SSH session from a public IP can therefore be dropped
+immediately when the daemon first starts. (Sessions from private LAN IPs are
+skipped, but public-IP sessions are not.) Also, outbound SSH connections
+initiated *from* the server are outbound traffic and are subject to
+interception.
+
+### Automatic setup (no manual file editing)
+
+Run this once before starting the daemon the first time:
+
+```bash
+sudo outwatch setup
+```
+
+It safely patches `/etc/opensnitchd/default-config.json`:
+
+- sets `Internal.FlushConnsOnStart` to `false` (protects existing SSH sockets),
+- sets `DefaultAction` to outwatch's `default_action` (default `deny`, so the
+  daemon is fail-closed even before outwatchd connects),
+- aligns `Server.Address` with outwatchd's `ui_socket` (default
+  `unix:///tmp/osui.sock`),
+- fills in missing firewall/rules defaults,
+- creates a timestamped backup of the original config,
+- installs systemd drop-ins for both `opensnitch.service` and
+  `opensnitchd.service` that re-run the safety patch before every daemon start.
+
+Verify without modifying anything:
+
+```bash
+sudo outwatch setup --check
+```
+
+If the daemon config does not exist yet, `outwatch setup` creates a complete
+safe default config; `outwatch setup --if-exists` skips creation. The `.deb` and
+`.rpm` packages ship the same systemd drop-ins automatically and their
+post-install script patches an existing daemon config, so package users do not
+need to edit any file by hand.
+
+> **Security note:** while outwatchd is connected, it overrides the daemon's
+> `DefaultAction` to `deny` (the default). With `outwatch setup`, the daemon's
+> own on-disk default is also `deny`, so it stays fail-closed if outwatchd is
+> stopped.
 
 ---
 
@@ -270,8 +341,8 @@ outwatch config edit
 outwatch config list
 ```
 
-When a connection is intercepted, the automatic rule returned to `opensnitchd`
-uses these defaults: action=`default_action`, duration=`default_duration`, and
+When a connection is intercepted, the automatic rule returned to the
+OpenSnitch-compatible daemon uses these defaults: action=`default_action`, duration=`default_duration`, and
 operator built from `default_target` (falling back to the next usable field if
 the process has no executable path, e.g. executable → command line → port → IP).
 The connection is also added to the review queue.
@@ -293,7 +364,7 @@ default), and use `default_duration` unless `queue_approve_duration` is set.
 
 ## Queue workflow (default deny + review later)
 
-When `opensnitchd` asks outwatch about an unknown connection:
+When the OpenSnitch-compatible daemon asks outwatchd about an unknown connection:
 
 1. outwatch immediately returns a `deny` rule (duration `once`) so the packet is
    dropped right away.
@@ -433,8 +504,8 @@ Condition syntax for `rules add`:
 - Friendly aliases work too: `host`, `ip`, `port`, `path`, `exe`, `cmdline`,
   `user`, `pid`, `md5`, `sha1`, `proto`.
 - Multiple `--condition`/`--and` flags create an AND/list rule.
-- Exported JSON is directly compatible with `opensnitchd` rule files and the
-  OpenSnitch GUI rule format.
+- Exported JSON is directly compatible with upstream `opensnitchd` rule files
+  and the OpenSnitch GUI rule format.
 
 Examples:
 
@@ -568,7 +639,7 @@ Important settings:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ui_socket` | `unix:///tmp/osui.sock` | gRPC UI service address `opensnitchd` connects to |
+| `ui_socket` | `unix:///tmp/osui.sock` | gRPC UI service address the OpenSnitch-compatible daemon connects to |
 | `control_socket` | runtime dir + `control.sock` | local socket used by CLI to talk to the running server |
 | `default_action` | `deny` | action applied to unknown connections while connected |
 | `default_duration` | `always` (forever) | duration of the automatic default rule and default for queue review |
@@ -588,7 +659,7 @@ Important settings:
 
 The server reads config at startup; CLI changes that matter at runtime call a
 `reload_config` control request. Socket/auth/server option changes require
-restarting `outwatch serve` (systemd does this automatically).
+restarting `outwatchd` (systemd does this automatically).
 
 ---
 

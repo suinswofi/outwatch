@@ -99,14 +99,22 @@ def stage_install_tree(stage: Path, bindir: str = "/usr/bin") -> None:
     copy_package(stage / "usr" / "lib" / "outwatch")
     launcher = (ROOT / "packaging" / "launcher.py").read_text(encoding="utf-8")
     write_file(stage / bindir.lstrip("/") / "outwatch", launcher, 0o755)
+    write_file(stage / bindir.lstrip("/") / "outwatchd", launcher, 0o755)
     write_file(
         stage / "etc" / "outwatch" / "config.json",
         json.dumps(default_root_config(), indent=2, sort_keys=True) + "\n",
         0o644,
     )
-    unit_tpl = (ROOT / "packaging" / "outwatch.service.in").read_text(encoding="utf-8")
+    unit_tpl = (ROOT / "packaging" / "outwatchd.service.in").read_text(encoding="utf-8")
     unit = unit_tpl.replace("@BINDIR@", bindir)
-    write_file(stage / "usr" / "lib" / "systemd" / "system" / "outwatch.service", unit, 0o644)
+    write_file(stage / "usr" / "lib" / "systemd" / "system" / "outwatchd.service", unit, 0o644)
+    dropin = (ROOT / "packaging" / "opensnitch-safety.conf").read_text(encoding="utf-8")
+    for unit_name in ("opensnitch.service", "opensnitchd.service"):
+        write_file(
+            stage / "etc" / "systemd" / "system" / f"{unit_name}.d" / "10-outwatch-safety.conf",
+            dropin,
+            0o644,
+        )
     tmpfiles = stage / "usr" / "lib" / "tmpfiles.d" / "outwatch.conf"
     tmpfiles.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "packaging" / "outwatch.tmpfiles.conf", tmpfiles)
@@ -115,7 +123,13 @@ def stage_install_tree(stage: Path, bindir: str = "/usr/bin") -> None:
     docdir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "README.md", docdir / "README.md")
     shutil.copy2(ROOT / "LICENSE", docdir / "LICENSE")
-    normalize_tree(stage, executables=[stage / bindir.lstrip("/") / "outwatch"])
+    normalize_tree(
+        stage,
+        executables=[
+            stage / bindir.lstrip("/") / "outwatch",
+            stage / bindir.lstrip("/") / "outwatchd",
+        ],
+    )
 
 
 def build_deb(dist: Path, build: Path, version: str) -> Path:
@@ -123,8 +137,8 @@ def build_deb(dist: Path, build: Path, version: str) -> Path:
     stage = build / "stage-deb"
     stage_install_tree(stage)
     # Debian convention: unit in /lib/systemd/system
-    src_unit = stage / "usr" / "lib" / "systemd" / "system" / "outwatch.service"
-    dst_unit = stage / "lib" / "systemd" / "system" / "outwatch.service"
+    src_unit = stage / "usr" / "lib" / "systemd" / "system" / "outwatchd.service"
+    dst_unit = stage / "lib" / "systemd" / "system" / "outwatchd.service"
     dst_unit.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src_unit), str(dst_unit))
     try:
@@ -161,15 +175,25 @@ Description: Headless console UI for the OpenSnitch daemon
  nodes, statistics, firewall rules, alerts and preferences.
 """
     write_file(debian / "control", control)
-    write_file(debian / "conffiles", "/etc/outwatch/config.json\n")
+    write_file(
+        debian / "conffiles",
+        "/etc/outwatch/config.json\n"
+        "/etc/systemd/system/opensnitch.service.d/10-outwatch-safety.conf\n"
+        "/etc/systemd/system/opensnitchd.service.d/10-outwatch-safety.conf\n",
+    )
     write_file(
         debian / "postinst",
-        "#!/bin/sh\nset -e\nif [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi\nexit 0\n",
+        "#!/bin/sh\nset -e\n"
+        "if [ -f /etc/opensnitchd/default-config.json ] && [ -x /usr/bin/outwatch ]; then\n"
+        "    /usr/bin/outwatch setup --quiet --if-exists --no-dropin >/dev/null 2>&1 || true\n"
+        "fi\n"
+        "if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || true; fi\n"
+        "exit 0\n",
         0o755,
     )
     write_file(
         debian / "prerm",
-        '#!/bin/sh\nset -e\nif [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then systemctl stop outwatch.service >/dev/null 2>&1 || true; fi\nexit 0\n',
+        '#!/bin/sh\nset -e\nif [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then systemctl stop outwatchd.service >/dev/null 2>&1 || true; fi\nexit 0\n',
         0o755,
     )
     write_file(
@@ -231,18 +255,24 @@ cp -a . %{{buildroot}}/
 
 %files
 /usr/bin/outwatch
+/usr/bin/outwatchd
 /usr/lib/outwatch
-/usr/lib/systemd/system/outwatch.service
+/usr/lib/systemd/system/outwatchd.service
 /usr/lib/tmpfiles.d/outwatch.conf
 %config(noreplace) /etc/outwatch/config.json
+%config(noreplace) /etc/systemd/system/opensnitch.service.d/10-outwatch-safety.conf
+%config(noreplace) /etc/systemd/system/opensnitchd.service.d/10-outwatch-safety.conf
 /usr/share/doc/outwatch/README.md
 /usr/share/doc/outwatch/LICENSE
 
 %post
+if [ -f /etc/opensnitchd/default-config.json ] && [ -x /usr/bin/outwatch ]; then
+    /usr/bin/outwatch setup --quiet --if-exists --no-dropin >/dev/null 2>&1 || :
+fi
 if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :; fi
 
 %preun
-if [ "$1" -eq 0 ] && [ -d /run/systemd/system ]; then systemctl stop outwatch.service >/dev/null 2>&1 || :; fi
+if [ "$1" -eq 0 ] && [ -d /run/systemd/system ]; then systemctl stop outwatchd.service >/dev/null 2>&1 || :; fi
 
 %postun
 if [ -d /run/systemd/system ]; then systemctl daemon-reload >/dev/null 2>&1 || :; fi
@@ -310,10 +340,11 @@ def build_portable(dist: Path, build: Path, version: str) -> Path:
     launcher = (ROOT / "packaging" / "portable-launcher.py").read_text(encoding="utf-8")
     launcher = re.sub(r'VERSION = "[^"]*"', f'VERSION = "{version}"', launcher, count=1)
     write_file(root / "outwatch", launcher, 0o755)
+    write_file(root / "outwatchd", launcher, 0o755)
     shutil.copy2(ROOT / "README.md", root / "README.md")
     shutil.copy2(ROOT / "LICENSE", root / "LICENSE")
     download_wheels(root / "wheels", PYTHON_VERSIONS)
-    normalize_tree(root, executables=[root / "outwatch"])
+    normalize_tree(root, executables=[root / "outwatch", root / "outwatchd"])
     out = dist / f"{PKG_NAME}-{version}-portable-linux-x86_64.tar.gz"
     with tarfile.open(out, "w:gz") as tf:
         tf.add(root, arcname=f"{PKG_NAME}-{version}-portable")

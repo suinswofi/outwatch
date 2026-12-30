@@ -1,15 +1,15 @@
 [Unit]
-Description=outwatch headless console UI service for OpenSnitch
+Description=outwatchd headless console service for OpenSnitch
 Documentation=https://github.com/evilsocket/opensnitch
-After=network.target opensnitchd.service
-Wants=opensnitchd.service
+After=network.target opensnitch.service
+Wants=opensnitch.service
 
 [Service]
 Type=simple
-ExecStart=@BINDIR@/outwatch serve
+ExecStart=@BINDIR@/outwatchd
 Restart=on-failure
 RestartSec=2
-# outwatch listens on the local Unix socket configured in /etc/outwatch/config.json
+# outwatchd listens on the local Unix socket configured in /etc/outwatch/config.json
 # (default unix:///tmp/osui.sock) and stores state in /var/lib/outwatch.
 User=root
 Group=root

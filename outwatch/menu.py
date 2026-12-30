@@ -913,7 +913,7 @@ def _fw_add_rule_wizard(app: App, node: str) -> None:
 def run_fw_menu(app: App) -> None:
     node = app.pick_node()
     if not node:
-        D.error("no nodes known; connect opensnitchd first")
+        D.error("no nodes known; connect the OpenSnitch-compatible daemon first")
         pause()
         return
     while True:
@@ -1064,7 +1064,7 @@ def run_fw_menu(app: App) -> None:
 def run_netstat_menu(app: App) -> None:
     node = app.pick_node()
     if not node:
-        D.error("no nodes known; connect opensnitchd first")
+        D.error("no nodes known; connect the OpenSnitch-compatible daemon first")
         pause()
         return
     while True:
@@ -1124,7 +1124,7 @@ def run_netstat_menu(app: App) -> None:
 def run_process_menu(app: App) -> None:
     node = app.pick_node()
     if not node:
-        D.error("no nodes known; connect opensnitchd first")
+        D.error("no nodes known; connect the OpenSnitch-compatible daemon first")
         pause()
         return
     pid = ""
@@ -1638,7 +1638,7 @@ def run_status_menu(app: App) -> None:
         if cmd in ("0", "b", "back", "q"):
             return
         if cmd == "s":
-            if ask_bool("Stop the running outwatch server?", False):
+            if ask_bool("Stop the running outwatchd daemon?", False):
                 resp = app.control("shutdown", timeout=3.0)
                 if resp and resp.get("ok"):
                     D.success("shutdown requested")

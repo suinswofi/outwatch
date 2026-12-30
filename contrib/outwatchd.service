@@ -1,0 +1,20 @@
+[Unit]
+Description=outwatchd headless console service for OpenSnitch
+Documentation=https://github.com/evilsocket/opensnitch
+After=network.target opensnitch.service
+Wants=opensnitch.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/outwatchd
+Restart=on-failure
+RestartSec=2
+User=root
+Group=root
+StateDirectory=outwatch
+StateDirectoryMode=0750
+RuntimeDirectory=outwatch
+RuntimeDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

@@ -292,7 +292,7 @@ def print_queue_detail(row: Any) -> None:
 def _fw_node(app: App, args: argparse.Namespace) -> str:
     node = getattr(args, "node", None) or app.pick_node()
     if not node:
-        raise OutwatchError("no nodes known; connect opensnitchd first or pass --node")
+        raise OutwatchError("no nodes known; connect the OpenSnitch-compatible daemon first or pass --node")
     return node
 
 
@@ -1737,13 +1737,101 @@ def cmd_tasks(args: argparse.Namespace) -> int:
     return 1
 
 
+def cmd_setup(args: argparse.Namespace) -> int:
+    app = _app(args)
+    from . import setup as S
+
+    daemon_config = (
+        getattr(args, "daemon_config", None)
+        or app.cfg.get("daemon_config_file")
+        or S.DEFAULT_DAEMON_CONFIG_PATH
+    )
+    ui_socket = getattr(args, "ui_socket", None) or app.cfg.ui_socket
+    action_raw = getattr(args, "default_action", None) or app.cfg.get("default_action", C.ACTION_DENY)
+    default_action = R.parse_action(action_raw)
+    if default_action not in C.ACTIONS:
+        D.error(f"invalid default action: {action_raw}")
+        return 1
+    rules_path = app.cfg.get("rules_path", "/etc/opensnitchd/rules")
+
+    if getattr(args, "check", False):
+        info = S.check_config(daemon_config, ui_socket, default_action)
+        if _print_json_if(args, info):
+            return 0 if info["safe_for_existing_ssh"] else 1
+        print(f"Daemon config: {info['path']}")
+        if not info["exists"]:
+            D.warn("daemon config not found (is the OpenSnitch-compatible daemon installed?)")
+            return 1
+        if info["error"]:
+            D.error(f"cannot parse daemon config: {info['error']}")
+            return 1
+        print(f"  Internal.FlushConnsOnStart: {info['flush_conns_on_start']}")
+        print(f"  DefaultAction:              {info['default_action']} (expected {default_action})")
+        print(f"  Server.Address:             {info['server_address']} (outwatchd ui_socket: {ui_socket})")
+        if info["flush_conns_on_start"]:
+            D.error("UNSAFE for existing SSH sessions: Internal.FlushConnsOnStart is true")
+            print("  Run: sudo outwatch setup")
+            return 1
+        if not info["address_matches_ui_socket"]:
+            D.warn("Server.Address does not match outwatchd ui_socket; run: sudo outwatch setup")
+        if not info["default_action_matches"]:
+            D.warn(f"DefaultAction differs from outwatch default ({default_action}); run: sudo outwatch setup")
+        D.success("SSH-safe: Internal.FlushConnsOnStart is disabled")
+        return 0
+
+    result = S.setup_daemon(
+        daemon_config,
+        ui_socket,
+        default_action,
+        rules_path,
+        if_exists=getattr(args, "if_exists", False),
+        flush_conns_on_start=getattr(args, "flush_conns", False),
+        backup=not getattr(args, "no_backup", False),
+        dropin=not getattr(args, "no_dropin", False),
+        dropin_dir=getattr(args, "dropin_dir", "/etc/systemd/system") or "/etc/systemd/system",
+    )
+    if result.get("error"):
+        if not getattr(args, "quiet", False):
+            D.error(result["error"])
+        return 1
+    if _print_json_if(args, result):
+        return 0
+    if getattr(args, "quiet", False):
+        return 0
+    if result.get("skipped"):
+        D.warn(f"daemon config not found, nothing to patch: {daemon_config}")
+        for path in result.get("dropins", []):
+            print(f"  installed systemd drop-in: {path}")
+        return 0
+    if result["created"]:
+        D.success(f"created safe daemon config: {daemon_config}")
+    elif result["changed"]:
+        D.success(f"updated daemon config: {daemon_config}")
+    else:
+        D.success(f"daemon config already safe: {daemon_config}")
+    if result.get("backup"):
+        print(f"  backup: {result['backup']}")
+    for key, old, new in result.get("changes", []):
+        print(f"  {key}: {old!r} -> {new!r}")
+    for path in result.get("dropins", []):
+        print(f"  installed systemd drop-in: {path}")
+    print()
+    print("SSH safety: Internal.FlushConnsOnStart=false (existing SSH sockets will not be killed)")
+    print("Next steps:")
+    print("  sudo systemctl enable --now outwatchd")
+    print("  sudo systemctl enable --now opensnitch   # upstream OpenSnitch-compatible daemon service")
+    print("  outwatch status")
+    print("  outwatch queue list")
+    return 0
+
+
 def cmd_shutdown(args: argparse.Namespace) -> int:
     app = _app(args)
     resp = app.control("shutdown", timeout=3.0)
     if not resp or not resp.get("ok"):
         D.error((resp or {}).get("error", "server is not running"))
         return 1
-    D.success("outwatch server is shutting down")
+    D.success("outwatchd is shutting down")
     return 0
 
 
@@ -1762,7 +1850,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command")
 
-    p = sub.add_parser("serve", aliases=["daemon"], help="run the headless gRPC UI service")
+    p = sub.add_parser("serve", aliases=["daemon"], help="run outwatchd, the headless gRPC UI service (also available as the outwatchd command)")
     p.add_argument("--log-level", help="DEBUG, INFO, WARNING, ERROR")
     p.set_defaults(func=cmd_serve)
 
@@ -2178,7 +2266,20 @@ def build_parser() -> argparse.ArgumentParser:
     tkc.add_argument("--node")
     tkc.set_defaults(func=cmd_tasks)
 
-    p = sub.add_parser("shutdown", help="stop the running outwatch server")
+    p = sub.add_parser("setup", help="safely configure the OpenSnitch-compatible daemon for first use (SSH-safe)")
+    p.add_argument("--daemon-config", help="path to the OpenSnitch-compatible daemon default-config.json")
+    p.add_argument("--ui-socket", help="gRPC UI socket to configure (default from outwatch config)")
+    p.add_argument("--default-action", choices=["deny", "allow", "reject"], help="daemon DefaultAction (default: outwatch default_action)")
+    p.add_argument("--flush-conns", action="store_true", help="allow the daemon to flush/kill connections on start (not recommended for SSH)")
+    p.add_argument("--if-exists", action="store_true", help="only patch the config if it already exists")
+    p.add_argument("--no-backup", action="store_true", help="do not create a timestamped backup")
+    p.add_argument("--no-dropin", action="store_true", help="do not install systemd drop-ins")
+    p.add_argument("--dropin-dir", default="/etc/systemd/system", help="systemd unit directory for drop-ins")
+    p.add_argument("--check", action="store_true", help="check daemon config SSH safety without modifying anything")
+    p.add_argument("--quiet", action="store_true", help="suppress normal output")
+    p.set_defaults(func=cmd_setup)
+
+    p = sub.add_parser("shutdown", help="stop the running outwatchd daemon")
     p.set_defaults(func=cmd_shutdown)
 
     _add_global_options_to_subparsers(parser)
@@ -2204,6 +2305,14 @@ def _add_global_options_to_subparsers(parser: argparse.ArgumentParser) -> None:
             current.add_argument("--run-dir", dest="run_dir", default=argparse.SUPPRESS)
             current.add_argument("--rules-dir", dest="rules_dir", default=argparse.SUPPRESS)
             current.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+
+
+def outwatchd_main(argv: Optional[List[str]] = None) -> int:
+    """Entry point for the ``outwatchd`` daemon command (alias of ``outwatch serve``)."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not any(arg in ("serve", "daemon") for arg in args):
+        args.append("serve")
+    return main(args)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

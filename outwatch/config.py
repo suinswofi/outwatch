@@ -15,7 +15,7 @@ import threading
 from typing import Any, Dict, Optional
 
 APP_NAME = "outwatch"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 # Actions
 ACTION_ALLOW = "allow"
@@ -341,12 +341,13 @@ def _default_dirs() -> Dict[str, str]:
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
-    # gRPC UI service address that opensnitchd connects to.
+    # gRPC UI service address that the OpenSnitch-compatible daemon connects to.
     "ui_socket": "unix:///tmp/osui.sock",
     # Local control socket used by the CLI to talk to the running server.
     "control_socket": "",
     "db_file": "",
     "rules_path": "/etc/opensnitchd/rules",
+    "daemon_config_file": "/etc/opensnitchd/default-config.json",
 
     # Prompt/queue behaviour.  Unknown connections are denied immediately and
     # added to the review queue.  Approving an item creates a normal OpenSnitch

@@ -323,6 +323,118 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(len(self.db.pending_outbox()), 0)
 
 
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "default-config.json")
+        self.unsafe = {
+            "Server": {"Address": "unix:///wrong.sock", "Authentication": {"Type": "simple"}},
+            "DefaultAction": "allow",
+            "Firewall": "nftables",
+            "Internal": {"GCPercent": 100, "FlushConnsOnStart": True},
+            "CustomSetting": {"keep": True},
+        }
+        with open(self.path, "w", encoding="utf-8") as fd:
+            json.dump(self.unsafe, fd)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_setup_patches_safely_with_backup_and_dropin(self):
+        from outwatch import setup as S
+
+        unsafe_info = S.check_config(self.path, "unix:///tmp/osui.sock", "deny")
+        self.assertFalse(unsafe_info["safe_for_existing_ssh"])
+        self.assertTrue(unsafe_info["flush_conns_on_start"])
+        self.assertFalse(unsafe_info["address_matches_ui_socket"])
+
+        dropin_dir = os.path.join(self.tmp.name, "systemd")
+        res = S.setup_daemon(
+            self.path, "unix:///tmp/osui.sock", "deny", "/etc/opensnitchd/rules",
+            dropin=True, dropin_dir=dropin_dir,
+        )
+        self.assertEqual(res["error"], "")
+        self.assertTrue(res["changed"])
+        self.assertTrue(res["backup"])
+        self.assertTrue(os.path.isfile(res["backup"]))
+        with open(self.path, "r", encoding="utf-8") as fd:
+            patched = json.load(fd)
+        self.assertEqual(patched["Server"]["Address"], "unix:///tmp/osui.sock")
+        self.assertEqual(patched["DefaultAction"], "deny")
+        self.assertFalse(patched["Internal"]["FlushConnsOnStart"])
+        self.assertEqual(patched["Internal"]["GCPercent"], 100)
+        self.assertEqual(patched["CustomSetting"], {"keep": True})
+        # backup keeps original unsafe value
+        with open(res["backup"], "r", encoding="utf-8") as fd:
+            backup = json.load(fd)
+        self.assertTrue(backup["Internal"]["FlushConnsOnStart"])
+        safe_info = S.check_config(self.path, "unix:///tmp/osui.sock", "deny")
+        self.assertTrue(safe_info["safe_for_existing_ssh"])
+        self.assertTrue(safe_info["address_matches_ui_socket"])
+        self.assertTrue(safe_info["default_action_matches"])
+        # idempotent
+        res2 = S.setup_daemon(
+            self.path, "unix:///tmp/osui.sock", "deny", "/etc/opensnitchd/rules",
+            dropin=True, dropin_dir=dropin_dir,
+        )
+        self.assertFalse(res2["changed"])
+        self.assertEqual(len(res2["dropins"]), 2)
+        for path in res2["dropins"]:
+            self.assertTrue(os.path.isfile(path))
+            with open(path, "r", encoding="utf-8") as fd:
+                content = fd.read()
+            self.assertIn("ExecStartPre=", content)
+            self.assertIn("setup --quiet --if-exists --no-dropin", content)
+
+    def test_setup_if_exists_and_create(self):
+        from outwatch import setup as S
+
+        missing = os.path.join(self.tmp.name, "missing.json")
+        skipped = S.setup_daemon(
+            missing, "unix:///tmp/osui.sock", "deny", "/etc/opensnitchd/rules",
+            if_exists=True, dropin=False,
+        )
+        self.assertTrue(skipped.get("skipped"))
+        self.assertFalse(os.path.exists(missing))
+        created = S.setup_daemon(
+            missing, "unix:///tmp/osui.sock", "deny", "/etc/opensnitchd/rules",
+            dropin=False,
+        )
+        self.assertTrue(created["created"])
+        self.assertTrue(os.path.isfile(missing))
+        with open(missing, "r", encoding="utf-8") as fd:
+            data = json.load(fd)
+        self.assertFalse(data["Internal"]["FlushConnsOnStart"])
+        self.assertEqual(data["DefaultAction"], "deny")
+        self.assertEqual(data["Server"]["Address"], "unix:///tmp/osui.sock")
+        self.assertEqual(data["Firewall"], "nftables")
+
+    def test_setup_cli(self):
+        env = os.environ.copy()
+        env["PYTHONPATH"] = ROOT
+        env["OUTWATCH_HOME"] = self.tmp.name
+        res = subprocess.run(
+            [
+                sys.executable, "-m", "outwatch", "setup",
+                "--daemon-config", self.path, "--no-dropin", "--json",
+            ],
+            env=env, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertTrue(data["changed"])
+        self.assertFalse(data.get("skipped", False))
+        check = subprocess.run(
+            [
+                sys.executable, "-m", "outwatch", "setup",
+                "--daemon-config", self.path, "--check",
+            ],
+            env=env, capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("SSH-safe", check.stdout)
+
+
 class E2ETests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

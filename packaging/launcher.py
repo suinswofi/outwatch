@@ -16,7 +16,10 @@ for candidate in candidates:
         sys.path.insert(0, candidate)
         break
 
-from outwatch.cli import main  # noqa: E402
+if os.path.basename(sys.argv[0]).startswith("outwatchd"):
+    from outwatch.cli import outwatchd_main as entry  # noqa: E402
+else:
+    from outwatch.cli import main as entry  # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(entry())

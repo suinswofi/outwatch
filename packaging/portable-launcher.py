@@ -139,7 +139,7 @@ if os.path.isdir(LIB_DIR):
     sys.path.insert(0, LIB_DIR)
 
 try:
-    from outwatch.cli import main  # noqa: E402
+    from outwatch.cli import main, outwatchd_main  # noqa: E402
 except ImportError as exc:
     sys.stderr.write(
         "outwatch portable: unable to load bundled dependencies for Python "
@@ -150,4 +150,6 @@ except ImportError as exc:
     sys.exit(1)
 
 if __name__ == "__main__":
+    if os.path.basename(sys.argv[0]).startswith("outwatchd"):
+        sys.exit(outwatchd_main())
     sys.exit(main())
