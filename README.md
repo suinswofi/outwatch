@@ -74,10 +74,10 @@ a plain terminal CLI and numbered interactive menu.
 | Connection prompt popup with timeout / allow / deny / reject | Immediate default deny + persistent queue; review later with `outwatch queue` or menu `1` |
 | Prompt advanced fields (dest IP, port, UID, checksum, env) | Approval selectors (`--by host,ip,network,port,path,cmdline,user,pid,md5,sha1,env:NAME,...`) or composite AND rules |
 | Rules editor (simple, regexp, network, range, list, lists) | `outwatch rules add/show/edit/delete/enable/disable/duplicate/export/import/apply` + menu `2` |
-| Rules tree: permanent/temporary, per-node | `rules list --kind permanent|temporary --node ...`; temporary rule expiry timers |
-| Nodes view, node config, start/stop interception, node monitor | `outwatch nodes ...`, `nodes config`, `nodes interception on|off`, `nodes monitor` |
+| Rules tree: permanent/temporary, per-node | `outwatch rules list --kind permanent` or `--kind temporary` (optional `--node`); temporary rule expiry timers |
+| Nodes view, node config, start/stop interception, node monitor | `outwatch nodes ...`, `nodes config`, `nodes interception on` or `off`, `nodes monitor` |
 | Events/connections table with search, details, new rule from event, CSV export | `outwatch events list/show/new-rule/export/clear` + menu `4` |
-| Statistics tabs (hosts, processes, addresses, ports, users) | `outwatch stats hosts|procs|addrs|ports|users` + menu `5` |
+| Statistics tabs (hosts, processes, addresses, ports, users) | `outwatch stats hosts`, `procs`, `addrs`, `ports`, `users` + menu `5` |
 | System firewall (nftables): enable/disable, input/output policy, chains/rules, reorder, allow in/out services, profiles | `outwatch fw ...` + menu `6` (including raw JSON edit) |
 | Netstat sockets monitor | `outwatch netstat start/stop/show` + menu `7` |
 | Process details monitor (status, descriptors, I/O, maps, stack, env) | `outwatch process start/stop/show --tab ...` + menu `8` |
@@ -92,8 +92,8 @@ a plain terminal CLI and numbered interactive menu.
 
 ## Downloads and release artifacts
 
-Release artifacts are published on the repository's GitHub Releases page
-(private repository — use `gh release download` or the web UI while signed in):
+Release artifacts are published on the public GitHub Releases page
+(<https://github.com/suinswofi/outwatch/releases>; `gh release download` also works):
 
 - **Debian / Ubuntu:** `outwatch_<version>-1_all.deb`
 - **Fedora / RHEL / Rocky / Alma:** `outwatch-<version>-1.noarch.rpm`
@@ -106,14 +106,15 @@ Release artifacts are published on the repository's GitHub Releases page
 
 ```bash
 # from a downloaded release asset
-sudo apt install ./outwatch_0.1.4-1_all.deb
+sudo apt install ./outwatch_0.1.5-1_all.deb
 # or if using dpkg directly:
-sudo dpkg -i outwatch_0.1.4-1_all.deb
+sudo dpkg -i outwatch_0.1.5-1_all.deb
 sudo apt -f install   # resolve python3-grpcio / python3-protobuf if missing
 
 sudo outwatch setup
 sudo systemctl enable --now outwatchd
-sudo systemctl enable --now opensnitch   # upstream OpenSnitch-compatible daemon service
+# outwatchd.service has Wants=opensnitch.service, so systemd starts the
+# upstream OpenSnitch-compatible daemon service automatically if installed.
 outwatch status
 ```
 
@@ -129,13 +130,14 @@ dependencies are the distro packages `python3`, `python3-grpcio` and
 ### Fedora / RHEL / Rocky / Alma (.rpm)
 
 ```bash
-sudo dnf install ./outwatch-0.1.4-1.noarch.rpm
-# or: sudo rpm -i outwatch-0.1.4-1.noarch.rpm
+sudo dnf install ./outwatch-0.1.5-1.noarch.rpm
+# or: sudo rpm -i outwatch-0.1.5-1.noarch.rpm
 # (install python3-grpcio and python3-protobuf first if your repos need it)
 
 sudo outwatch setup
 sudo systemctl enable --now outwatchd
-sudo systemctl enable --now opensnitch   # upstream OpenSnitch-compatible daemon service
+# outwatchd.service has Wants=opensnitch.service, so systemd starts the
+# upstream OpenSnitch-compatible daemon service automatically if installed.
 outwatch status
 ```
 
@@ -148,8 +150,8 @@ cache (`~/.cache/outwatch/...`) on first run — no network, package manager, or
 `pip` required.
 
 ```bash
-tar xzf outwatch-0.1.4-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.4-portable
+tar xzf outwatch-0.1.5-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.5-portable
 ./outwatch --help
 ./outwatch status
 sudo ./outwatch setup            # SSH-safe daemon setup
@@ -158,19 +160,19 @@ sudo ./outwatchd                 # run the outwatch daemon (or ./outwatch serve)
 
 To run it as a service from a portable directory, point a unit at the absolute
 path of the extracted `outwatchd` script (for example
-`ExecStart=/opt/outwatch-0.1.4-portable/outwatchd`). For system-wide CLI
+`ExecStart=/opt/outwatch-0.1.5-portable/outwatchd`). For system-wide CLI
 symlinks:
 
 ```bash
-sudo ln -s /opt/outwatch-0.1.4-portable/outwatch /usr/local/bin/outwatch
-sudo ln -s /opt/outwatch-0.1.4-portable/outwatchd /usr/local/bin/outwatchd
+sudo ln -s /opt/outwatch-0.1.5-portable/outwatch /usr/local/bin/outwatch
+sudo ln -s /opt/outwatch-0.1.5-portable/outwatchd /usr/local/bin/outwatchd
 ```
 
 ### Source tarball (manual install)
 
 ```bash
-tar xzf outwatch-0.1.4-source.tar.gz
-cd outwatch-0.1.4
+tar xzf outwatch-0.1.5-source.tar.gz
+cd outwatch-0.1.5
 
 # Option A: run straight from the checkout (requires python3-grpcio/protobuf)
 ./bin/outwatch --help
@@ -247,6 +249,12 @@ sudo cp contrib/outwatchd.service /etc/systemd/system/outwatchd.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now outwatchd
 ```
+
+`outwatchd.service` declares `After=opensnitch.service` and
+`Wants=opensnitch.service`, so enabling/starting `outwatchd` also starts the
+upstream OpenSnitch-compatible daemon service if it is installed. You only need
+one `systemctl enable --now outwatchd` command. If your upstream daemon uses a
+different unit name, start that unit separately.
 
 Check status:
 
@@ -429,6 +437,7 @@ AND/list rule. In the interactive wizard you can pick them by number.
 | `src_ip`, `src_port` | source address/port |
 | `connection` | executable path + destination host/IP + destination port |
 | `all-fields` | path + cmdline + host/IP + port + protocol + user |
+| `regexp:<operand>=<pattern>` | regexp rule on any operand; e.g. `regexp:path=^/tmp/test[0-9]+/curl$` matches dynamically named `/tmp/test<digits>/curl` executables (case-insensitive unless `--sensitive`) |
 
 Other flags for `approve`/`deny`/`reject`:
 `--action allow|deny|reject`, `--duration always|until\ restart|once|30s|5m|15m|30m|1h|12h`,
@@ -523,6 +532,19 @@ outwatch rules add --name allow-lan --action allow --duration always \
 
 outwatch rules add --name allow-range --action allow --duration always \
   --condition range:dest.port=8000-9000
+
+# regexp rule for executables inside dynamically named /tmp/test<digits> dirs
+outwatch rules add --name allow-tmp-test --action allow --duration always \
+  --condition 'regexp:process.path=^/tmp/test[0-9]+/curl$'
+
+# approve a queued item using the same regexp as a queue selector
+outwatch queue approve 12 --by 'regexp:path=^/tmp/test[0-9]+/curl$'
+
+# regexp on command line (URI) or hostname
+outwatch rules add --name allow-uri --action allow --duration always \
+  --condition 'regexp:process.command=^curl .*https://api\.example\.com/v[0-9]+/'
+outwatch rules add --name allow-subdomains --action allow --duration always \
+  --condition 'regexp:dest.host=^(|.*\.)example\.com$'
 ```
 
 ### Nodes
@@ -692,11 +714,12 @@ What the tests actually exercise:
   notifications, tasks, temporary rule expiry, offline outbox flush.
 - **Real `curl` harness** (`tests/test_curl_harness.py`, always runs): starts a
   local HTTP server and a TCP gate that calls outwatch's real gRPC `AskRule`
-  before relaying bytes. A real `curl` process is denied by default and queued;
-  after `outwatch queue approve` the same `curl` gets the HTTP response; adding
-  a deny rule blocks it again; deleting the rule restores it.
-- **Live network curl test** (`OUTWATCH_LIVE_NETWORK_TESTS=1`): real `curl
-  https://example.com/` through an HTTP CONNECT gate that applies outwatch
+  before relaying bytes. Real `curl` processes are approved by executable path,
+  executable name regex, command line/URI, DNS hostname, destination network,
+  user id, and regexp path for dynamically named `/tmp/test<digits>/curl`
+  directories; tests verify allow/deny/delete and rule specificity.
+- **Live network curl test** (`OUTWATCH_LIVE_NETWORK_TESTS=1`): real
+  `curl https://example.com/` through an HTTP CONNECT gate that applies outwatch
   allow/deny decisions (denied first, queued, approved by host+path, succeeds).
 - **Real-kernel E2E** (`tests/test_real_daemon.py`, `make test-real`): downloads
   the pinned upstream OpenSnitch v1.8.0 `opensnitchd` binary + libnetfilter-queue

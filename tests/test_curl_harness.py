@@ -425,6 +425,101 @@ class CurlHarnessTests(unittest.TestCase):
         self.assertIn(MARKER, r2.stdout)
         return gate, item, data, cmdline
 
+    def _dynamic_curl_copy(self):
+        import random
+        while True:
+            name = f"test{random.randint(100000, 999999999)}"
+            directory = Path("/tmp") / name
+            try:
+                directory.mkdir()
+                break
+            except FileExistsError:
+                continue
+        dest = directory / "curl"
+        shutil.copy2(CURL, dest)
+        os.chmod(dest, 0o755)
+        self.addCleanup(shutil.rmtree, directory, True)
+        return dest
+
+    def _run_dynamic_curl(self, gate, curl_bin, path="/"):
+        url = f"http://127.0.0.1:{gate.port}{path}"
+        args = ["-sS", "--max-time", "6", "--connect-timeout", "4", url]
+        gate.process_path = str(curl_bin)
+        gate.process_args = [str(curl_bin), *args]
+        return subprocess.run(
+            [str(curl_bin), *args],
+            capture_output=True, text=True, timeout=20,
+        )
+
+    def test_approve_curl_by_regexp_path_dynamic_tmp_dir(self):
+        curl_bin = self._dynamic_curl_copy()
+        self.assertRegex(str(curl_bin), r"^/tmp/test[0-9]+/curl$")
+        gate = self._new_gate()
+        r1 = self._run_dynamic_curl(gate, curl_bin)
+        self.assertNotEqual(r1.returncode, 0, "first dynamic-dir curl should be denied")
+        pending = self._wait_queue("pending")
+        self.assertEqual(len(pending), 1, pending)
+        self.assertEqual(pending[0]["process_path"], str(curl_bin))
+        item = pending[0]
+
+        pattern = "^/tmp/test[0-9]+/curl$"
+        # approval selector applies the regexp to the executable's directory
+        res = self.cli(
+            "queue", "approve", str(item["id"]),
+            "--by", f"regexp:path={pattern}", "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        data = json.loads(res.stdout)
+        op = data["rule"]["operator"]
+        self.assertEqual(op["type"], "regexp")
+        self.assertEqual(op["operand"], "process.path")
+        self.assertEqual(op["data"], pattern)
+
+        r2 = self._run_dynamic_curl(gate, curl_bin)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn(MARKER, r2.stdout)
+
+        # A different randomly named /tmp/test<digits> directory also matches.
+        other_bin = self._dynamic_curl_copy()
+        self.assertNotEqual(str(other_bin), str(curl_bin))
+        r3 = self._run_dynamic_curl(gate, other_bin)
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertIn(MARKER, r3.stdout)
+
+        # A non-matching path is denied and queued again.
+        nonmatch_dir = Path(tempfile.mkdtemp(prefix="other", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, nonmatch_dir, True)
+        nonmatch_bin = nonmatch_dir / "curl"
+        shutil.copy2(CURL, nonmatch_bin)
+        os.chmod(nonmatch_bin, 0o755)
+        r4 = self._run_dynamic_curl(gate, nonmatch_bin)
+        self.assertNotEqual(r4.returncode, 0, "non-matching path should be denied")
+        pending = self._wait_queue("pending")
+        self.assertEqual(len(pending), 1, pending)
+        self.assertEqual(pending[0]["process_path"], str(nonmatch_bin))
+
+    def test_rules_add_regexp_condition_with_real_curl(self):
+        curl_bin = self._dynamic_curl_copy()
+        pattern = "^/tmp/test[0-9]+/curl$"
+        res = self.cli(
+            "rules", "add", "--name", "allow-tmp-test-dirs",
+            "--action", "allow", "--duration", "always",
+            "--condition", f"regexp:process.path={pattern}", "--json",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        data = json.loads(res.stdout)
+        rule = self.db.get_rule_row("allow-tmp-test-dirs", "unix:/local")
+        self.assertIsNotNone(rule)
+        self.assertEqual(rule["operator_type"], "regexp")
+        self.assertEqual(rule["operator_operand"], "process.path")
+        self.assertEqual(rule["operator_data"], pattern)
+
+        gate = self._new_gate()
+        r = self._run_dynamic_curl(gate, curl_bin)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(MARKER, r.stdout)
+        self.assertEqual(len(self._wait_queue("pending", timeout=0.5)), 0)
+
     def test_approve_curl_by_executable_path(self):
         gate, item, data, cmdline = self._approve_and_verify("path")
         op = data["rule"]["operator"]

@@ -106,6 +106,7 @@ def _queue_approve_wizard(app: App, row: Any, action: str) -> Optional[Dict[str,
         "env:NAME",
         "connection",
         "all-fields",
+        "regexp:<operand>=<pattern>",
         "src_ip",
         "src_port",
     ]
@@ -129,6 +130,10 @@ def _queue_approve_wizard(app: App, row: Any, action: str) -> Optional[Dict[str,
     for s in selectors:
         if s == "env:NAME":
             expanded.append("env:" + ask_required("  Environment variable name"))
+        elif s == "regexp:<operand>=<pattern>":
+            operand = ask("  regexp operand (e.g. path, cmdline, host)", "path")
+            pattern = ask_required("  regexp pattern")
+            expanded.append(f"regexp:{operand}={pattern}")
         else:
             expanded.append(s)
     selectors = expanded

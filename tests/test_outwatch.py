@@ -214,6 +214,44 @@ class RuleTests(unittest.TestCase):
             ["cmdline"],
         )
 
+    def test_regexp_selector_and_parse_selectors(self):
+        conn = make_conn(process_path="/tmp/test123345585184845")
+        rule = R.build_rule_from_connection(
+            conn, ["regexp:path=^/tmp/test[0-9]+$"], action="allow", duration="always"
+        )
+        self.assertEqual(rule.operator.type, C.RULE_TYPE_REGEXP)
+        self.assertEqual(rule.operator.operand, C.OPERAND_PROCESS_PATH)
+        self.assertEqual(rule.operator.data, "^/tmp/test[0-9]+$")
+        self.assertTrue(R.rule_matches(rule, conn))
+        self.assertFalse(R.rule_matches(rule, make_conn(process_path="/tmp/testabc")))
+        self.assertFalse(R.rule_matches(rule, make_conn(process_path="/tmp/test123/sub")))
+
+        # regex on other operands + alias normalization
+        host_rule = R.build_rule_from_connection(
+            conn, [r"regexp:host=^(|.*\.)example\.com$"], action="allow"
+        )
+        self.assertEqual(host_rule.operator.operand, C.OPERAND_DEST_HOST)
+        self.assertTrue(R.rule_matches(host_rule, make_conn(dst_host="api.example.com")))
+        self.assertFalse(R.rule_matches(host_rule, make_conn(dst_host="example.org")))
+        cmd_rule = R.build_rule_from_connection(
+            conn, [r"regexp:cmdline=curl .*https://example\.com.*"], action="allow"
+        )
+        self.assertEqual(cmd_rule.operator.operand, C.OPERAND_PROCESS_COMMAND)
+        self.assertTrue(R.rule_matches(cmd_rule, conn))
+
+        # comma-safe selector parsing with regex quantifiers
+        parsed = R.parse_selectors("host,regexp:path=^/tmp/test[0-9]{1,3}$,port")
+        self.assertEqual(parsed, ["host", "regexp:path=^/tmp/test[0-9]{1,3}$", "port"])
+        combined = R.build_rule_from_connection(
+            conn, parsed, action="allow", duration="always"
+        )
+        self.assertEqual(combined.operator.type, C.RULE_TYPE_LIST)
+        self.assertEqual(len(combined.operator.list), 3)
+        self.assertEqual(combined.operator.list[1].type, C.RULE_TYPE_REGEXP)
+        # invalid regexp is rejected
+        with self.assertRaises(ValueError):
+            R.build_rule_from_connection(conn, ["regexp:path=("], action="allow")
+
     def test_validation(self):
         bad = R.new_rule("", "nope", "bad", R.new_operator("regexp", "dest.host", "["))
         errors = R.validate_rule(bad)

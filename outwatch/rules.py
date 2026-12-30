@@ -668,6 +668,7 @@ SELECTOR_HELP = {
     "src_port": "source port",
     "connection": "executable path + destination host/IP + destination port",
     "all-fields": "path + cmdline + host/IP + port + protocol + user (very specific)",
+    "regexp:<operand>=<pattern>": "regexp match on any operand, e.g. regexp:path=^/tmp/test[0-9]+$",
 }
 
 
@@ -690,7 +691,48 @@ def _conn_dict(conn: Any) -> Dict[str, Any]:
     return {}
 
 
+_REGEX_SELECTOR_PREFIXES = ("regexp:", "regex:", "re:")
+
+
+def _parse_regex_selector(selector: str) -> Tuple[str, str]:
+    low = selector.lower()
+    for prefix in _REGEX_SELECTOR_PREFIXES:
+        if low.startswith(prefix):
+            rest = selector[len(prefix):]
+            break
+    else:
+        raise ValueError(f"not a regexp selector: {selector}")
+    if "=" in rest:
+        operand_raw, pattern = rest.split("=", 1)
+    elif ":" in rest:
+        operand_raw, pattern = rest.split(":", 1)
+    else:
+        raise ValueError(
+            "regexp selector format is regexp:<operand>=<pattern>, "
+            "e.g. regexp:path=^/tmp/test[0-9]+$"
+        )
+    operand_raw = operand_raw.strip()
+    pattern = pattern.strip()
+    if not operand_raw or not pattern:
+        raise ValueError("regexp selector requires both an operand and a pattern")
+    low_op = operand_raw.lower()
+    if low_op.startswith("env:"):
+        operand = C.OPERAND_PROCESS_ENV_PREFIX + operand_raw[len("env:"):]
+    elif low_op == "exe_name":
+        operand = C.OPERAND_PROCESS_PATH
+    else:
+        operand = normalize_operand(operand_raw)
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"invalid regexp '{pattern}': {exc}")
+    return operand, pattern
+
+
 def _make_operator_for_selector(conn: Dict[str, Any], selector: str) -> List[ui_pb2.Operator]:
+    if selector.lower().startswith(_REGEX_SELECTOR_PREFIXES):
+        operand, pattern = _parse_regex_selector(selector)
+        return [new_operator(C.RULE_TYPE_REGEXP, operand, pattern)]
     name, arg = _selector_token(selector)
     if name in ("host", "hostname"):
         host = str(conn.get("dst_host") or "")
@@ -893,13 +935,53 @@ def default_selectors_for_target(conn: Dict[str, Any], target: Any) -> List[str]
     )
 
 
-def parse_selectors(value: str) -> List[str]:
+def _split_selector_string(value: str) -> List[str]:
+    """Split comma-separated selectors without breaking regex quantifiers."""
+    parts: List[str] = []
+    buf: List[str] = []
+    depth_square = depth_brace = depth_paren = 0
+    escaped = False
+    for ch in value:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if ch == "[":
+            depth_square += 1
+        elif ch == "]" and depth_square > 0:
+            depth_square -= 1
+        elif ch == "{":
+            depth_brace += 1
+        elif ch == "}" and depth_brace > 0:
+            depth_brace -= 1
+        elif ch == "(":
+            depth_paren += 1
+        elif ch == ")" and depth_paren > 0:
+            depth_paren -= 1
+        if ch == "," and depth_square == 0 and depth_brace == 0 and depth_paren == 0:
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+    part = "".join(buf).strip()
+    if part:
+        parts.append(part)
+    return parts
+
+
+def parse_selectors(value: Any) -> List[str]:
     if isinstance(value, (list, tuple)):
         parts = []
         for item in value:
             parts.extend(parse_selectors(str(item)))
         return parts
-    return [p.strip() for p in str(value or "").split(",") if p.strip()]
+    return _split_selector_string(str(value or ""))
 
 
 def build_rule_from_connection(
