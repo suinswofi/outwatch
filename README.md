@@ -43,20 +43,22 @@ and more.
 ## How it works (no GUI involved)
 
 ```
-                     local Unix socket (gRPC "UI" protocol)
-┌──────────────────┐  Subscribe / Notifications / AskRule / Ping / PostAlert  ┌─────────────────┐
-│ OpenSnitch       │ ◄─────────────────────────────────────────────────────► │ outwatchd       │
-│ daemon           │                                                           │ headless daemon │
-│ (opensnitchd,    │                                                           │ (compatible)    │
-│  compatible)     │                                                           └────────┬────────┘
-      │ netfilter / eBPF                                                           │
-      ▼                                                                            │ SQLite + local control socket
-  Linux kernel                                                            ┌────────▼────────┐
-                                                                          │ outwatch CLI /  │
-                                                                          │ interactive     │
-                                                                          │ menus over SSH  │
-                                                                          └─────────────────┘
+                   local Unix socket (gRPC "UI" protocol)
+┌──────────────────────┐                                     ┌────────────────────┐
+│ OpenSnitch daemon    │                                     │ outwatchd          │
+│ (opensnitchd,        │ ◄─────────────────────────────────► │ headless daemon    │
+│  compatible)         │                                     │ (console UI)       │
+│                      │                                     │                    │
+└──────────┬───────────┘                                     └─────────┬──────────┘
+           │ netfilter / eBPF                                          │ SQLite + control socket
+           ▼                                                           ▼
+      Linux kernel                                           ┌────────────────────┐
+                                                             │ outwatch CLI /     │
+                                                             │ interactive menus  │
+                                                             │ over SSH           │
+                                                             └────────────────────┘
 ```
+
 
 The word "UI" in OpenSnitch's `ui.proto` is just the name of the gRPC service
 that the OpenSnitch-compatible daemon connects to. It is **not** a graphical UI.
@@ -104,9 +106,9 @@ Release artifacts are published on the repository's GitHub Releases page
 
 ```bash
 # from a downloaded release asset
-sudo apt install ./outwatch_0.1.3-1_all.deb
+sudo apt install ./outwatch_0.1.4-1_all.deb
 # or if using dpkg directly:
-sudo dpkg -i outwatch_0.1.3-1_all.deb
+sudo dpkg -i outwatch_0.1.4-1_all.deb
 sudo apt -f install   # resolve python3-grpcio / python3-protobuf if missing
 
 sudo outwatch setup
@@ -127,8 +129,8 @@ dependencies are the distro packages `python3`, `python3-grpcio` and
 ### Fedora / RHEL / Rocky / Alma (.rpm)
 
 ```bash
-sudo dnf install ./outwatch-0.1.3-1.noarch.rpm
-# or: sudo rpm -i outwatch-0.1.3-1.noarch.rpm
+sudo dnf install ./outwatch-0.1.4-1.noarch.rpm
+# or: sudo rpm -i outwatch-0.1.4-1.noarch.rpm
 # (install python3-grpcio and python3-protobuf first if your repos need it)
 
 sudo outwatch setup
@@ -146,8 +148,8 @@ cache (`~/.cache/outwatch/...`) on first run — no network, package manager, or
 `pip` required.
 
 ```bash
-tar xzf outwatch-0.1.3-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.3-portable
+tar xzf outwatch-0.1.4-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.4-portable
 ./outwatch --help
 ./outwatch status
 sudo ./outwatch setup            # SSH-safe daemon setup
@@ -156,19 +158,19 @@ sudo ./outwatchd                 # run the outwatch daemon (or ./outwatch serve)
 
 To run it as a service from a portable directory, point a unit at the absolute
 path of the extracted `outwatchd` script (for example
-`ExecStart=/opt/outwatch-0.1.3-portable/outwatchd`). For system-wide CLI
+`ExecStart=/opt/outwatch-0.1.4-portable/outwatchd`). For system-wide CLI
 symlinks:
 
 ```bash
-sudo ln -s /opt/outwatch-0.1.3-portable/outwatch /usr/local/bin/outwatch
-sudo ln -s /opt/outwatch-0.1.3-portable/outwatchd /usr/local/bin/outwatchd
+sudo ln -s /opt/outwatch-0.1.4-portable/outwatch /usr/local/bin/outwatch
+sudo ln -s /opt/outwatch-0.1.4-portable/outwatchd /usr/local/bin/outwatchd
 ```
 
 ### Source tarball (manual install)
 
 ```bash
-tar xzf outwatch-0.1.3-source.tar.gz
-cd outwatch-0.1.3
+tar xzf outwatch-0.1.4-source.tar.gz
+cd outwatch-0.1.4
 
 # Option A: run straight from the checkout (requires python3-grpcio/protobuf)
 ./bin/outwatch --help
