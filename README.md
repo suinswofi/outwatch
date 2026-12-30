@@ -40,17 +40,17 @@ Download from [GitHub Releases](https://github.com/suinswofi/outwatch/releases):
 
 ```bash
 # Debian / Ubuntu
-sudo apt install ./outwatch_0.1.7-1_amd64.deb
+sudo apt install ./outwatch_0.1.8-1_amd64.deb
 
 # Fedora / RHEL / Rocky / Alma
-sudo dnf install ./outwatch-0.1.7-1.x86_64.rpm
+sudo dnf install ./outwatch-0.1.8-1.x86_64.rpm
 
 # Portable — no apt/dnf/pip needed (extract and run ./outwatch or ./outwatchd)
-tar xzf outwatch-0.1.7-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.7-portable
+tar xzf outwatch-0.1.8-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.8-portable
 ```
 
-Source tarball: extract `outwatch-0.1.7-source.tar.gz`, then run
+Source tarball: extract `outwatch-0.1.8-source.tar.gz`, then run
 `./bin/outwatch --help` (needs `python3-grpcio` / `python3-protobuf`) or install
 with `python3 -m pip install .`. Full details in
 [REFERENCE.md](REFERENCE.md#downloads-and-release-artifacts).

@@ -1,7 +1,7 @@
 PYTHON ?= python3
 PREFIX ?= /usr/local
 
-.PHONY: test test-real test-live install proto release clean daemon
+.PHONY: test test-real test-live test-release-build install proto release clean daemon
 
 test:
 	$(PYTHON) -m unittest discover -v -s tests -p 'test_*.py'
@@ -12,6 +12,9 @@ test-real:
 
 test-live:
 	OUTWATCH_LIVE_NETWORK_TESTS=1 $(PYTHON) -m unittest -v tests.test_curl_harness.CurlHarnessTests.test_live_curl_to_example_com_through_outwatch
+
+test-release-build:
+	OUTWATCH_TEST_RELEASE_BUILD=1 $(PYTHON) -m unittest -v tests.test_release_build
 
 install:
 	$(PYTHON) -m pip install --break-system-packages . || $(PYTHON) -m pip install .

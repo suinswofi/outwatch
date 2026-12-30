@@ -110,9 +110,9 @@ Release artifacts are published on the public GitHub Releases page
 
 ```bash
 # from a downloaded release asset
-sudo apt install ./outwatch_0.1.7-1_amd64.deb
+sudo apt install ./outwatch_0.1.8-1_amd64.deb
 # or if using dpkg directly:
-sudo dpkg -i outwatch_0.1.7-1_amd64.deb
+sudo dpkg -i outwatch_0.1.8-1_amd64.deb
 sudo apt -f install   # resolve python3-grpcio / python3-protobuf if missing
 
 sudo outwatch setup
@@ -134,8 +134,8 @@ Runtime dependencies are `python3`, `python3-grpcio`, `python3-protobuf`,
 ### Fedora / RHEL / Rocky / Alma (.rpm)
 
 ```bash
-sudo dnf install ./outwatch-0.1.7-1.x86_64.rpm
-# or: sudo rpm -i outwatch-0.1.7-1.x86_64.rpm
+sudo dnf install ./outwatch-0.1.8-1.x86_64.rpm
+# or: sudo rpm -i outwatch-0.1.8-1.x86_64.rpm
 # (install python3-grpcio and python3-protobuf first if your repos need it)
 
 sudo outwatch setup
@@ -154,8 +154,8 @@ cache (`~/.cache/outwatch/...`) on first run — no network, package manager, or
 `pip` required.
 
 ```bash
-tar xzf outwatch-0.1.7-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.7-portable
+tar xzf outwatch-0.1.8-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.8-portable
 ./outwatch --help
 ./outwatch status
 sudo ./outwatch setup            # SSH-safe daemon setup
@@ -164,12 +164,12 @@ sudo ./outwatchd                 # run the outwatch daemon (or ./outwatch serve)
 
 To run it as a service from a portable directory, point a unit at the absolute
 path of the extracted `outwatchd` script (for example
-`ExecStart=/opt/outwatch-0.1.7-portable/outwatchd`). For system-wide CLI
+`ExecStart=/opt/outwatch-0.1.8-portable/outwatchd`). For system-wide CLI
 symlinks:
 
 ```bash
-sudo ln -s /opt/outwatch-0.1.7-portable/outwatch /usr/local/bin/outwatch
-sudo ln -s /opt/outwatch-0.1.7-portable/outwatchd /usr/local/bin/outwatchd
+sudo ln -s /opt/outwatch-0.1.8-portable/outwatch /usr/local/bin/outwatch
+sudo ln -s /opt/outwatch-0.1.8-portable/outwatchd /usr/local/bin/outwatchd
 ```
 
 The portable tarball is also standalone: it bundles `opensnitchd`, the eBPF
@@ -188,8 +188,8 @@ Run `opensnitchd` from the extracted directory (its config uses relative
 ### Source tarball (manual install)
 
 ```bash
-tar xzf outwatch-0.1.7-source.tar.gz
-cd outwatch-0.1.7
+tar xzf outwatch-0.1.8-source.tar.gz
+cd outwatch-0.1.8
 
 # Option A: run straight from the checkout (requires python3-grpcio/protobuf)
 ./bin/outwatch --help
@@ -765,6 +765,10 @@ make test-real
 
 # Optional: live internet test that curls https://example.com through outwatch
 make test-live
+
+# Optional: full release build test (deb + rpm + portable + source + wheel)
+# builds vendored opensnitchd + eBPF from source first
+make test-release-build
 ```
 
 What the tests actually exercise:
@@ -786,6 +790,20 @@ What the tests actually exercise:
 - **Live network curl test** (`OUTWATCH_LIVE_NETWORK_TESTS=1`): real
   `curl https://example.com/` through an HTTP CONNECT gate that applies outwatch
   allow/deny decisions (denied first, queued, approved by host+path, succeeds).
+- **Source-build tests** (`tests/test_source_build.py`): verify the vendored
+  daemon/eBPF sources, generated Go protocol stubs and Go vendor tree exist;
+  run `scripts/build_opensnitchd.py` into a temp directory and verify the
+  resulting daemon reports version 1.9.0 and that all three eBPF objects are
+  valid `EM_BPF` ELF files; verify the source tarball contains all vendored
+  sources and excludes build/dist/.git. Skipped only when Go/clang/llc/kernel
+  headers/libnetfilter_queue headers are unavailable.
+- **Full release-build test** (`tests/test_release_build.py`,
+  `make test-release-build`): builds the entire release from source into a
+  temp directory and verifies `.deb`, `.rpm`, portable tarball, source tarball
+  and Python wheel all exist and contain `opensnitchd`, eBPF objects, configs,
+  systemd units, docs, vendored sources and dependencies. Gated behind
+  `OUTWATCH_TEST_RELEASE_BUILD=1` (and skips if `rpmbuild`/`dpkg-deb` etc. are
+  missing).
 - **Real-kernel E2E** (`tests/test_real_daemon.py`, `make test-real`): builds the
   vendored upstream OpenSnitch daemon + eBPF objects from
   `third_party/opensnitch/` via `scripts/build_opensnitchd.py`, runs it with

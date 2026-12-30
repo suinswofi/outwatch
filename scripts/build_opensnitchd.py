@@ -66,10 +66,10 @@ def find_llvm_tool(name: str) -> str | None:
     return None
 
 
-def build_daemon(go_bin: str) -> Path:
+def build_daemon(go_bin: str, out_dir: Path = OUT) -> Path:
     log("building opensnitchd from vendored Go source")
-    out_bin = OUT / "opensnitchd"
-    OUT.mkdir(parents=True, exist_ok=True)
+    out_bin = out_dir / "opensnitchd"
+    out_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env.setdefault("GOTOOLCHAIN", "local")
     env["GOFLAGS"] = "-mod=vendor"
@@ -113,7 +113,7 @@ def detect_kernel_paths() -> tuple[str, str]:
     return kernel_dir, kernel_headers
 
 
-def build_ebpf() -> list[Path]:
+def build_ebpf(out_dir: Path = OUT) -> list[Path]:
     log("building eBPF objects from vendored C sources")
     clang = find_llvm_tool("clang")
     llc = find_llvm_tool("llc")
@@ -124,7 +124,7 @@ def build_ebpf() -> list[Path]:
             "(install clang/llvm or pass --skip-ebpf)"
         )
     kernel_dir, kernel_headers = detect_kernel_paths()
-    out_ebpf = OUT / "ebpf"
+    out_ebpf = out_dir / "ebpf"
     out_ebpf.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     # Put llc/clang directories first so upstream Makefile picks them up.
@@ -166,11 +166,11 @@ def build_ebpf() -> list[Path]:
     return objects
 
 
-def copy_runtime_libs() -> None:
+def copy_runtime_libs(out_dir: Path = OUT) -> None:
     src = os.environ.get("NFQ_LIBDIR")
     if not src or not os.path.isdir(src):
         return
-    libdir = OUT / "lib"
+    libdir = out_dir / "lib"
     libdir.mkdir(parents=True, exist_ok=True)
     for name in ("libnetfilter_queue.so.1", "libnfnetlink.so.0"):
         for candidate in (Path(src) / name, Path(src) / (name + ".0.2.0")):
@@ -191,16 +191,18 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Build vendored OpenSnitch daemon and eBPF objects")
     parser.add_argument("--skip-ebpf", action="store_true", help="only build the Go daemon binary")
     parser.add_argument("--skip-daemon", action="store_true", help="only build eBPF objects")
+    parser.add_argument("--out-dir", default=str(OUT), help="output directory (default: build/opensnitchd)")
     args = parser.parse_args(argv)
 
-    OUT.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
     if not args.skip_daemon:
         go_bin = find_go()
-        build_daemon(go_bin)
+        build_daemon(go_bin, out_dir)
     if not args.skip_ebpf:
-        build_ebpf()
-    copy_runtime_libs()
-    log(f"done: {OUT}")
+        build_ebpf(out_dir)
+    copy_runtime_libs(out_dir)
+    log(f"done: {out_dir}")
     return 0
 
 
