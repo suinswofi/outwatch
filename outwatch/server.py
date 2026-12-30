@@ -536,16 +536,24 @@ class UIService(ui_pb2_grpc.UIServicer):
         if self.cfg.get("auto_match_existing_rules", True):
             try:
                 rows = self.db.list_rules(node=addr)
-                # precedence rules first
-                rows = sorted(rows, key=lambda r: (str(r["precedence"]) != "True", r["name"]))
+                # Mirror the daemon's rule loader: rules are evaluated in name
+                # order; an allow match is kept unless a deny/reject (or a
+                # precedence rule) matches as well, which wins immediately.
+                rows = sorted(rows, key=lambda r: r["name"] or "")
+                match = None
                 for row in rows:
                     rule = R.rule_from_row(row)
-                    if R.rule_matches(rule, conn):
-                        reply = ui_pb2.Rule()
-                        reply.CopyFrom(rule)
-                        reply.duration = C.DURATION_ONCE
-                        reply.created = int(time.time())
-                        return reply
+                    if not R.rule_matches(rule, conn):
+                        continue
+                    match = rule
+                    if rule.action in (C.ACTION_DENY, C.ACTION_REJECT) or rule.precedence:
+                        break
+                if match is not None:
+                    reply = ui_pb2.Rule()
+                    reply.CopyFrom(match)
+                    reply.duration = C.DURATION_ONCE
+                    reply.created = int(time.time())
+                    return reply
             except Exception as exc:
                 log.warning("AskRule existing-rule matching error: %s", exc)
 

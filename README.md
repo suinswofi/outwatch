@@ -104,9 +104,9 @@ Release artifacts are published on the repository's GitHub Releases page
 
 ```bash
 # from a downloaded release asset
-sudo apt install ./outwatch_0.1.1-1_all.deb
+sudo apt install ./outwatch_0.1.2-1_all.deb
 # or if using dpkg directly:
-sudo dpkg -i outwatch_0.1.1-1_all.deb
+sudo dpkg -i outwatch_0.1.2-1_all.deb
 sudo apt -f install   # resolve python3-grpcio / python3-protobuf if missing
 
 sudo outwatch setup
@@ -127,8 +127,8 @@ dependencies are the distro packages `python3`, `python3-grpcio` and
 ### Fedora / RHEL / Rocky / Alma (.rpm)
 
 ```bash
-sudo dnf install ./outwatch-0.1.1-1.noarch.rpm
-# or: sudo rpm -i outwatch-0.1.1-1.noarch.rpm
+sudo dnf install ./outwatch-0.1.2-1.noarch.rpm
+# or: sudo rpm -i outwatch-0.1.2-1.noarch.rpm
 # (install python3-grpcio and python3-protobuf first if your repos need it)
 
 sudo outwatch setup
@@ -146,8 +146,8 @@ cache (`~/.cache/outwatch/...`) on first run — no network, package manager, or
 `pip` required.
 
 ```bash
-tar xzf outwatch-0.1.1-portable-linux-x86_64.tar.gz
-cd outwatch-0.1.1-portable
+tar xzf outwatch-0.1.2-portable-linux-x86_64.tar.gz
+cd outwatch-0.1.2-portable
 ./outwatch --help
 ./outwatch status
 sudo ./outwatch setup            # SSH-safe daemon setup
@@ -156,19 +156,19 @@ sudo ./outwatchd                 # run the outwatch daemon (or ./outwatch serve)
 
 To run it as a service from a portable directory, point a unit at the absolute
 path of the extracted `outwatchd` script (for example
-`ExecStart=/opt/outwatch-0.1.1-portable/outwatchd`). For system-wide CLI
+`ExecStart=/opt/outwatch-0.1.2-portable/outwatchd`). For system-wide CLI
 symlinks:
 
 ```bash
-sudo ln -s /opt/outwatch-0.1.1-portable/outwatch /usr/local/bin/outwatch
-sudo ln -s /opt/outwatch-0.1.1-portable/outwatchd /usr/local/bin/outwatchd
+sudo ln -s /opt/outwatch-0.1.2-portable/outwatch /usr/local/bin/outwatch
+sudo ln -s /opt/outwatch-0.1.2-portable/outwatchd /usr/local/bin/outwatchd
 ```
 
 ### Source tarball (manual install)
 
 ```bash
-tar xzf outwatch-0.1.1-source.tar.gz
-cd outwatch-0.1.1
+tar xzf outwatch-0.1.2-source.tar.gz
+cd outwatch-0.1.2
 
 # Option A: run straight from the checkout (requires python3-grpcio/protobuf)
 ./bin/outwatch --help
@@ -666,16 +666,46 @@ restarting `outwatchd` (systemd does this automatically).
 ## Testing
 
 ```bash
-python3 -m unittest -v tests.test_outwatch
+# Full test suite (deterministic, no root required)
+make test
+# or: python3 -m unittest discover -v -s tests -p 'test_*.py'
+
+# Optional: real-kernel E2E with upstream opensnitchd + real curl
+# (downloads opensnitchd into build/test-deps, uses unshare -rn or root)
+make test-real
+
+# Optional: live internet test that curls https://example.com through outwatch
+make test-live
 ```
 
-The test suite covers rule matching/selectors/import-export compatibility,
-firewall expressions/profiles/proto round-trips, database queue dedupe,
-gRPC fake-daemon end-to-end flow (Subscribe/Notifications/Ping/PostAlert/AskRule),
-CLI queue approval and notification delivery, OpenSnitch-style default
-action/duration/target options (including automatic default rules and override
-on approval), task streaming, temporary rule expiry, and offline outbox flush
-after server restart.
+What the tests actually exercise:
+
+- **Unit tests** (`tests/test_outwatch.py`): rule matching/selectors/import-export
+  compatibility, firewall expressions/profiles/proto round-trips, database queue
+  dedupe, OpenSnitch-style default action/duration/target options, setup config
+  patching/backups/drop-ins.
+- **gRPC E2E tests** (`E2ETests` in `tests/test_outwatch.py`): real outwatch
+  gRPC server and CLI subprocesses with a fake daemon stream —
+  Subscribe/Notifications/Ping/PostAlert/AskRule, queue approval, rule/firewall
+  notifications, tasks, temporary rule expiry, offline outbox flush.
+- **Real `curl` harness** (`tests/test_curl_harness.py`, always runs): starts a
+  local HTTP server and a TCP gate that calls outwatch's real gRPC `AskRule`
+  before relaying bytes. A real `curl` process is denied by default and queued;
+  after `outwatch queue approve` the same `curl` gets the HTTP response; adding
+  a deny rule blocks it again; deleting the rule restores it.
+- **Live network curl test** (`OUTWATCH_LIVE_NETWORK_TESTS=1`): real `curl
+  https://example.com/` through an HTTP CONNECT gate that applies outwatch
+  allow/deny decisions (denied first, queued, approved by host+path, succeeds).
+- **Real-kernel E2E** (`tests/test_real_daemon.py`, `make test-real`): downloads
+  the pinned upstream OpenSnitch v1.8.0 `opensnitchd` binary + libnetfilter-queue
+  into `build/test-deps/`, runs it with real outwatchd inside an isolated network
+  namespace (`unshare -rn`, or as root), and drives real `curl` traffic through
+  the kernel NFQUEUE interception path:
+  1. first `curl` is denied by default and queued;
+  2. approving the queue item removes the automatic deny rule and `curl` succeeds;
+  3. adding a deny rule blocks `curl`;
+  4. deleting the deny rule lets `curl` succeed again;
+  5. connection events are reported via Ping and stored; rule files are persisted.
 
 ---
 

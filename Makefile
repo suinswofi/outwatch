@@ -1,10 +1,17 @@
 PYTHON ?= python3
 PREFIX ?= /usr/local
 
-.PHONY: test install proto release clean
+.PHONY: test test-real test-live install proto release clean
 
 test:
-	$(PYTHON) -m unittest -v tests.test_outwatch
+	$(PYTHON) -m unittest discover -v -s tests -p 'test_*.py'
+
+test-real:
+	$(PYTHON) scripts/fetch_opensnitchd.py
+	$(PYTHON) -m unittest -v tests.test_real_daemon
+
+test-live:
+	OUTWATCH_LIVE_NETWORK_TESTS=1 $(PYTHON) -m unittest -v tests.test_curl_harness.CurlHarnessTests.test_live_curl_to_example_com_through_outwatch
 
 install:
 	$(PYTHON) -m pip install --break-system-packages . || $(PYTHON) -m pip install .
